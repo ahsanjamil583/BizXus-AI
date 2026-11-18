@@ -1,0 +1,19 @@
+# Explicit local development only:
+# docker compose -f docker-compose.yml -f docker-compose.local.yml up --build
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    # Internal Compose network only. No database port is published to the host.
+    volumes:
+      - mongo-data:/data/db
+  backend:
+    environment:
+      MONGODB_URI: mongodb://mongo:27017
+      MONGODB_DB_NAME: bizxus_ai
+      MULTI_INSTANCE_MODE: "false"
+      UPLOAD_STORAGE_PROVIDER: local
+    depends_on:
+      - mongo
+volumes:
+  mongo-data:

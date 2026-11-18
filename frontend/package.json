@@ -1,0 +1,45 @@
+{
+  "name": "bizxusai-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "check": "npm run lint && npm run build",
+    "lint": "eslint .",
+    "test:preview:unit": "node --test tests/storefront-preview-paths.test.mjs",
+    "test:preview:browser": "playwright test --config playwright.preview.config.mjs"
+  },
+  "dependencies": {
+    "@hookform/resolvers": "^5.2.2",
+    "@tanstack/react-query": "^5.90.12",
+    "@vitejs/plugin-react": "^5.1.1",
+    "axios": "^1.13.2",
+    "framer-motion": "^13.4.0",
+    "joi": "^18.0.2",
+    "lucide-react": "^0.561.0",
+    "react": "^19.2.3",
+    "react-dom": "^19.2.3",
+    "react-hook-form": "^7.68.0",
+    "react-router-dom": "^7.10.1"
+  },
+  "overrides": {
+    "vite": {
+      "esbuild": "^0.28.2"
+    }
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "@playwright/test": "^1.65.1",
+    "autoprefixer": "^10.4.23",
+    "eslint": "^9.39.0",
+    "eslint-plugin-react": "^7.37.5",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "globals": "^15.15.0",
+    "postcss": "^8.5.6",
+    "tailwindcss": "^3.4.19",
+    "vite": "^7.3.0"
+  }
+}

@@ -1,0 +1,44 @@
+services:
+  backend:
+    build:
+      context: ./backend
+    container_name: bizxus-backend
+    restart: unless-stopped
+    # Cloud mode: preserve the existing private Atlas URI. For an intentional local
+    # database use the explicit docker-compose.local.yml override instead.
+    env_file:
+      - path: ./backend/.env
+        required: true
+    environment:
+      MULTI_INSTANCE_MODE: "true"
+      LOCAL_UPLOAD_DIR: /app/uploads
+      TEMP_UPLOAD_DIR: /app/uploads/temp
+      LOG_DIR: /app/logs
+      CHROMA_PERSIST_DIRECTORY: /app/chroma-data
+      # Compose puts the backend behind no proxy, so nothing is trusted. Set this to the
+      # load balancer's address (or "*") when deploying behind one, or the rate limiter
+      # counts every user as the proxy.
+      TRUSTED_PROXY_IPS: ""
+    ports:
+      - "8000:8000"
+    volumes:
+      - backend-uploads:/app/uploads
+      - backend-logs:/app/logs
+      - backend-chroma:/app/chroma-data
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api/v1}
+    container_name: bizxus-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "5173:80"
+
+volumes:
+  backend-uploads:
+  backend-logs:
+  backend-chroma:

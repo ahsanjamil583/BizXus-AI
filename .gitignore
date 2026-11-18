@@ -1,0 +1,55 @@
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Node
+node_modules/
+frontend/test-results/
+frontend/playwright-report/
+dist/
+.vite/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Uploads and generated local data
+logs/
+backend/backups/
+backups/
+backend/uploads/
+backend/chroma-data/
+uploads/
+chroma-data/
+
+# WhatsApp bridge linked-device credentials
+whatsapp-bridge/.baileys_auth/
+whatsapp-bridge/.baileys_auth_smoketest/
+
+# Editor/agent workspace
+.refact/
+
+# Generated frontend artifacts
+frontend/.sell.bundle.cjs
+frontend/.sellHarness.mjs
+frontend/src.zip
+
+# Generated experiment recordings and local diagnostic results
+spikes/milestone-0/results/
+*.log
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
