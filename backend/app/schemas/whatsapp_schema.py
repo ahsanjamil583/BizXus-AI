@@ -35,6 +35,7 @@ class WhatsAppOutboundRequest(BaseModel):
 
 
 class WhatsAppBridgeInboundRequest(BaseModel):
+    voiceLanguage: str = Field(default="", max_length=40)
     tenantId: str = Field(min_length=1, max_length=80)
     connectedNumber: str = Field(default="", max_length=32)
     customerPhone: str = Field(min_length=3, max_length=64)

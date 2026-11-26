@@ -230,7 +230,7 @@ export function PublicUnavailableState({ title, error }) {
   );
 }
 
-export function HeroSection({ business, hero, primaryCtaLabel, primaryCtaLink, secondaryCtaLabel, secondaryCtaLink, serviceLed, theme }) {
+export function HeroSection({ business, hero, primaryCtaLabel, primaryCtaLink, secondaryCtaLabel, secondaryCtaLink, serviceLed, showContact, theme }) {
   return (
     <div className="border-b border-black/5">
       <div className="mx-auto grid max-w-6xl gap-8 px-5 py-12 lg:grid-cols-[1.1fr_0.9fr] lg:items-center">
@@ -248,16 +248,20 @@ export function HeroSection({ business, hero, primaryCtaLabel, primaryCtaLink, s
             <Link className="rounded-full px-5 py-3 text-sm font-semibold text-white" style={{ backgroundColor: theme.accent }} to={primaryCtaLink}>
               {primaryCtaLabel}
             </Link>
-            <Link className="rounded-full border border-black/10 bg-white/80 px-5 py-3 text-sm font-semibold text-ink" to={secondaryCtaLink}>
-              {secondaryCtaLabel}
-            </Link>
-            {!business.previewMode ? <WhatsAppAgentCta agent={business.whatsappAgent} themeColor="#16a34a" /> : null}
+            {secondaryCtaLink ? (
+              <Link className="rounded-full border border-black/10 bg-white/80 px-5 py-3 text-sm font-semibold text-ink" to={secondaryCtaLink}>
+                {secondaryCtaLabel}
+              </Link>
+            ) : null}
+            {showContact && !business.previewMode ? <WhatsAppAgentCta agent={business.whatsappAgent} themeColor="#16a34a" /> : null}
           </div>
-          <div className="mt-6 flex flex-wrap gap-3 text-sm text-slate-600">
-            <span>{business.address?.city || "Online"}</span>
-            <span>{business.contact?.phone || "Phone on request"}</span>
-            <span>{business.contact?.email || "Email available after inquiry"}</span>
-          </div>
+          {showContact ? (
+            <div className="mt-6 flex flex-wrap gap-3 text-sm text-slate-600">
+              <span>{business.address?.city || "Online"}</span>
+              <span>{business.contact?.phone || "Phone on request"}</span>
+              <span>{business.contact?.email || "Email available after inquiry"}</span>
+            </div>
+          ) : null}
           {!business.previewMode && business.enabledModuleCodes?.includes("ai_chat") ? (
             <div className="mt-5">
               <Link className="text-sm font-semibold underline underline-offset-4" style={{ color: theme.accent }} to={`/businesses/${business.slug}/chat`}>

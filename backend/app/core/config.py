@@ -82,6 +82,7 @@ class Settings(BaseSettings):
     openai_embedding_model: str = "text-embedding-3-small"
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-20b"
+    whatsapp_voice_stt_model: str = "whisper-large-v3-turbo"
 
     whatsapp_provider: str = "mock"
     whatsapp_log_retention_days: int = 180

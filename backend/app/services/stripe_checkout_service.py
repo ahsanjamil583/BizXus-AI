@@ -132,7 +132,10 @@ async def authorize(order_id, user=None, slug=None, access_token="", session_id=
         tenant = await db.tenants.find_one({"slug": slug, "status": "active", "websiteStatus": "published", "settings.publicVisibility": True})
         if not tenant:
             raise HTTPException(404, "Published business not found.")
-        query.update({"tenantId": tenant["_id"], "source": {"$in": ["public_website", "public_chat"]}})
+        query.update({"tenantId": tenant["_id"], "$or": [
+            {"source": {"$in": ["public_website", "public_chat"]}},
+            {"source": "website", "channel": "whatsapp", "whatsappConversationId": {"$type": "objectId"}},
+        ]})
     order = await db.transactions.find_one(query)
     if not order:
         raise HTTPException(404, "Order not found.")

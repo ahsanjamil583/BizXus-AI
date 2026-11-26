@@ -33,6 +33,31 @@ http://localhost:3005/pair/<tenantId> one business only
 to, so an owner sees only their own QR code and never another tenant's card. Set
 `WHATSAPP_BRIDGE_PUBLIC_URL` in `backend/.env` if the bridge is not on `localhost:3005`.
 
+## Voice notes
+
+Incoming voice notes now pass through backend Whisper transcription and the existing
+business assistant, then return an OGG/Opus voice reply. Keep the backend's existing
+`GROQ_API_KEY` there; do not copy it into the bridge. Restart the bridge after installing
+dependencies. Existing pairing credentials and `.env` remain in place.
+
+Defaults enable voice replies with multilingual speech and text fallback if synthesis
+fails. Optional `VOICE_REPLY_MODE=never` keeps voice transcription but returns text.
+See [voice integration notes](../docs/whatsapp-voice-integration.md) for provider options,
+privacy, limits, checks and the remaining real-phone verification step.
+
+Run `npm run check` and `npm test` for local checks. `npm run test:voice:providers`
+explicitly exercises external speech services using synthetic English/Urdu phrases.
+
+## Cart and ordering
+
+WhatsApp uses the existing saved customer cart or guest conversation basket. Product
+adds first ask for a yes/no confirmation; checkout then shows the saved summary and
+requires a separate `CONFIRM ORDER`. Supply delivery details with labels such as
+`City:`, `Street:`, `Name:` and `Phone:`. Only enabled COD/Stripe Test choices are
+accepted. Voice replies containing payment links also send the text for tapping.
+See [ordering correction notes](../docs/whatsapp-ordering-fix.md) for the complete
+workflow, duplicate-submission guards and verification limits.
+
 ## Tenant discovery
 
 Set `BIZXUS_BRIDGE_KEY` to the same value as `WHATSAPP_BRIDGE_ADMIN_KEY` on the API and

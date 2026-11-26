@@ -602,6 +602,10 @@ async def _build_transaction_from_items(
     source: str,
     requested_transaction_type: str | None = None,
     payment_method: str | None = None,
+    *,
+    _transaction_id=None,
+    _whatsapp_conversation_id=None,
+    _expected_subtotal=None,
 ) -> dict:
     db = get_database()
     normalized_fulfillment = normalize_fulfillment(fulfillment)
@@ -611,6 +615,8 @@ async def _build_transaction_from_items(
     if not normalized_custom_fields["valid"]:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=normalized_custom_fields["errors"])
     resolved_items, order_items, subtotal = await resolve_requested_order_items(tenant, items, db)
+    if _expected_subtotal is not None and subtotal != _expected_subtotal:
+        raise HTTPException(409, "Prices changed. Review the updated cart before confirming.")
 
     now = datetime.now(timezone.utc)
     transaction_type = infer_transaction_type(normalize_transaction_type(requested_transaction_type), resolved_items)
@@ -671,6 +677,11 @@ async def _build_transaction_from_items(
         "createdAt": now,
         "updatedAt": now,
     }
+    if _transaction_id is not None:
+        transaction["_id"] = _transaction_id
+    if _whatsapp_conversation_id is not None:
+        transaction["whatsappConversationId"] = _whatsapp_conversation_id
+        transaction["channel"] = "whatsapp"
     transaction["_id"] = (await db.transactions.insert_one(transaction)).inserted_id
     try:
         transaction = await reserve_transaction_stock(transaction, current_user.get("_id"))

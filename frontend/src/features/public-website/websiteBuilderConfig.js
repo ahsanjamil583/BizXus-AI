@@ -118,9 +118,8 @@ export function buildDefaultSections(templateCode) {
 }
 
 export function normalizeSections(sections, templateCode) {
-  const fallback = buildDefaultSections(templateCode);
-  if (!Array.isArray(sections) || !sections.length) {
-    return fallback;
+  if (!Array.isArray(sections)) {
+    return buildDefaultSections(templateCode);
   }
   return sections
     .map((section, index) => createSection(section.type, Number(section.order || index + 1), section))

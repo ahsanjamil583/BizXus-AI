@@ -48,8 +48,10 @@ export function ForcedPasswordResetPage({ customer = false }) {
       }
       const session = await changeBusinessPassword(payload);
       auth.setSession(session);
-      // Owners and cashiers both land here after an owner-issued password reset, so
-      // send each one back to their own workspace.
+      if (session.user?.globalRole === "platform_admin") {
+        navigate("/admin", { replace: true });
+        return;
+      }
       navigate(session.user?.accountType === "cashier" ? "/cashier" : "/dashboard", { replace: true });
     } catch (error) {
       setServerError(getApiErrorMessage(error, "Could not update your password."));

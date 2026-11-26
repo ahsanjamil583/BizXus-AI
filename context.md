@@ -1,6 +1,6 @@
 # BIZXUS AI - start here
 
-Updated: **17 November 2026**, Asia/Karachi.
+Updated: **20 November 2026**, Asia/Karachi.
 
 This is the short entry point requested for the next chat. The maintained project
 context is [full-context.md](full-context.md); the detailed conversation summary is
@@ -12,6 +12,17 @@ Then read chat-summary.md for the chronology, exact user preferences, completed 
 authorization boundaries, evidence, and outstanding limitations.
 
 Essential facts:
+
+- Latest follow-up: WhatsApp cart/order correction on November 20. Saved basket state
+  controls cart confirmations and checkout; conservative typo matching, recent product
+  references, labelled delivery details and native explicit order confirmation are now
+  implemented. Long chats use the latest 50 messages. Trusted summaries/payment links
+  are kept complete; voice replies send tappable links as text too. See
+  `docs/whatsapp-ordering-fix.md` for scope, safeguards and verification limits.
+  Fresh November 20 checks: 30 new ordering tests passed; full backend 865 run,
+  863 passed, two cross-instance tests skipped; bridge 30/30 passed. No existing Atlas
+  records were edited or contacts messaged. Real-phone ordering remains unverified by
+  the agent; restart backend/bridge to load changes. No commit or push was performed.
 
 - Existing React/Vite + FastAPI multi-tenant project; application data remains on Atlas.
 - Local MONGODB_URI intentionally uses a standard remote Atlas connection string with
@@ -34,7 +45,13 @@ Essential facts:
   explicitly enable **Collect COD cash** under Cashier & POS; existing cashiers are
   not granted it automatically. Partial/full handovers use the existing payment ledger
   and durable submission references. See `docs/cashier-cod-collections.md`.
-- No implementation task remains pending after the cashier COD follow-up.
+- WhatsApp voice notes now use backend Whisper, the existing tenant assistant and
+  OGG/Opus voice replies. Only voice-related ZIP code was adapted; live calls and the
+  archive's standalone chatbot were excluded. See `docs/whatsapp-voice-integration.md`.
+  New checks: 24 bridge tests passed; backend 835 run/833 passed/two skipped. Synthetic
+  English/Urdu provider checks passed; actual WhatsApp phone playback remains unverified.
+  Restart the bridge/backend to load changes. Existing private configuration and Atlas
+  records were not modified. November 17 results below remain historical.
 
 Suggested instruction for the new chat:
 

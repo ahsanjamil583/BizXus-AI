@@ -437,6 +437,7 @@ async def process_whatsapp_inbound(
     # detail harvester. A failed turn is the important one: the agent restores the
     # confirmation it claimed, and an unconditional write here would undo that restore.
     whatsapp_confirmation: dict | None = None
+    whatsapp_catalog_reference: dict | None = None
 
     if _needs_handoff(message_text, integration):
         ai_text = HANDOFF_REPLY
@@ -486,6 +487,7 @@ async def process_whatsapp_inbound(
             tool_calls = turn["toolCalls"]
             reply_meta = turn["meta"]
             whatsapp_confirmation = turn.get("pendingConfirmation") or {}
+            whatsapp_catalog_reference = turn.get("catalogReference")
         except Exception as exc:
             ai_text = integration.get("fallbackReply") or DEFAULT_FALLBACK_REPLY
             draft_order = {}
@@ -509,6 +511,10 @@ async def process_whatsapp_inbound(
 
     now = datetime.now(timezone.utc)
     conversation_updates = {}
+    if reply_meta["responseSource"] in {"handoff_rule", "agent_disabled_rule", "manual_review_rule"} and (conversation.get("whatsappCheckout") or {}).get("status") == "ready":
+        conversation_updates["whatsappCheckout"] = {}
+    if whatsapp_catalog_reference is not None:
+        conversation_updates["catalogReference"] = whatsapp_catalog_reference
     if whatsapp_confirmation is not None:
         conversation_updates["pendingBasketConfirmation"] = whatsapp_confirmation
     await db.conversations.update_one(
@@ -746,6 +752,9 @@ async def process_bridge_inbound(payload: WhatsAppBridgeInboundRequest, bridge_t
         provider_message_id=payload.providerMessageId,
         raw_payload={"source": "baileys_bridge", **(payload.rawPayload or {})},
     )
+    if getattr(payload, "voiceLanguage", "") and data.get("reply"):
+        from app.services.whatsapp_voice_service import speech_text
+        data["speechText"] = await speech_text(data["reply"], payload.voiceLanguage)
     return data
 
 

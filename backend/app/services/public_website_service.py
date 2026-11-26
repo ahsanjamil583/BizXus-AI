@@ -160,7 +160,7 @@ async def _guard_anonymous_order_volume(db, tenant: dict, payload) -> None:
         )
 
 
-async def create_public_transaction(slug: str, payload) -> dict:
+async def create_public_transaction(slug: str, payload, *, _transaction_id=None, _whatsapp_conversation_id=None, _expected_subtotal=None) -> dict:
     db = get_database()
     tenant = await _get_published_tenant(slug)
     now = datetime.now(timezone.utc)
@@ -171,6 +171,8 @@ async def create_public_transaction(slug: str, payload) -> dict:
     if not normalized_custom_fields["valid"]:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=normalized_custom_fields["errors"])
     resolved_items, transaction_items, subtotal = await resolve_requested_order_items(tenant, payload.items or [], db)
+    if _expected_subtotal is not None and subtotal != _expected_subtotal:
+        raise HTTPException(409, "Prices changed. Review the updated cart before confirming.")
     await _guard_anonymous_order_volume(db, tenant, payload)
     # No cart exists here to claim, so the submission itself is claimed. Without this a
     # double POST created two orders and reserved the stock twice.
@@ -243,6 +245,11 @@ async def create_public_transaction(slug: str, payload) -> dict:
         "createdAt": now,
         "updatedAt": now,
     }
+    if _transaction_id is not None:
+        transaction["_id"] = _transaction_id
+    if _whatsapp_conversation_id is not None:
+        transaction["whatsappConversationId"] = _whatsapp_conversation_id
+        transaction["channel"] = "whatsapp"
     transaction["_id"] = (await db.transactions.insert_one(transaction)).inserted_id
     try:
         transaction = await reserve_transaction_stock(transaction, None)

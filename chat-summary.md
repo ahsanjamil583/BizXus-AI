@@ -627,3 +627,66 @@ Report and commands: `docs/cashier-cod-collections.md`. Persisted verification:
 Browser fixture ports remain 18189/15189 with strict disposable-local-database guards.
 No new official Stripe sandbox transaction, SMTP delivery, real app health or real admin
 sign-in was verified. No implementation task remains pending after this follow-up.
+
+## 15. WhatsApp voice-note ZIP integration — 19 November 2026
+
+The user supplied `C:\Users\ahsan\Desktop\whatsapp.zip` and requested integration of
+only voice functionality, preserving existing features and avoiding unrelated changes.
+Reviewed the source, tests and metadata without running the archive or its install
+scripts. Adapted voice-note download, Groq Whisper STT, speech generation and OGG/Opus
+PTT delivery into the existing bridge/backend. The archive's standalone chatbot and
+experimental live-call fork/patches were excluded. Existing tenant AI, catalog, order
+confirmations, handoff, deduplication, pairing and text/outbound paths are preserved.
+
+Groq credentials stay on the backend. New STT authorization checks tenant token,
+connection, enabled replies, modules, AI budget and voice rate limits. Media size/time,
+network, conversion and synthesis are bounded. Speech failure returns the original
+text answer without rerunning order actions. Roman Urdu pronunciation formatting is
+separate from stored reply text and checks numeric/price sequences. Default TTS uses
+the archive's multilingual provider, then Edge and Windows English speech if available.
+Edge returned HTTP 403 in a real check; multilingual English and Urdu worked.
+
+New evidence: **24/24 bridge tests passed; 835 backend tests run, 833 passed, two
+cross-instance tests skipped**, including 11 new guarded local Mongo/API voice tests.
+Synthetic English/Urdu generation and real Groq transcription passed; Urdu script and
+language detection and numeric-preserving pronunciation formatting were checked.
+The new Python files pass Ruff. Earlier November 17 test results remain historical.
+No fresh frontend/browser check was run; frontend code is unchanged.
+
+No existing Atlas records, private `.env` values or paired sessions were changed.
+No actual WhatsApp contacts were messaged, so real phone delivery/playback remains
+unverified. Restart backend/bridge and test a short voice note from another phone.
+Full scope, provider privacy/configuration, test commands and limitations are in
+`docs/whatsapp-voice-integration.md`. Changes from this follow-up have not been pushed.
+
+## 16. WhatsApp cart and ordering correction — 20 November 2026
+
+After the user supplied bridge logs reaching `voice-sent`, they reported a separate
+ordering failure: the agent claimed Paracetamol was added, discussed delivery, then
+checkout reported an empty cart. After an explanation, plan and implementation prompt,
+the user explicitly requested implementation and testing with local fixtures only.
+
+Four initial local regression tests failed against the original code, confirming typo
+matching, false model confirmations, missing product references and unsaved labelled
+details. Additional inspection found truncated operational replies, the lack of native
+WhatsApp order submission, and history retrieval stuck on the first 50 messages.
+The implementation preserves the existing cart proposal/write gate and adds a separate
+saved-order review and explicit confirmation. Structured references expire; ambiguous
+products require clarification; addresses/phone/payment/fulfillment are validated.
+Existing order builders and inventory/payment safeguards remain authoritative. One
+atomic checkout claim and durable order ID prevent repeated submissions. Definite
+failures preserve the basket; uncertain persisted submissions require store review.
+Voice replies with payment URLs also deliver the text so the link can be tapped.
+
+No private environment files, paired sessions, existing Atlas documents, frontend UI
+or unrelated features were intentionally changed. No real contacts were messaged and
+no real Stripe checkout was created. Current checks and evidence limits are documented
+in `docs/whatsapp-ordering-fix.md`; earlier November 17/19 results remain historical.
+Restart backend/bridge to load the correction. No commit or push was performed.
+
+Final fresh verification: **30 new ordering integration tests passed; 865 full backend
+tests run, 863 passed and two existing cross-instance tests skipped**. **30/30 bridge
+tests and syntax checks passed**. New Python service/test Ruff and changed-production
+compilation passed. No frontend build/browser or real-phone ordering check was newly
+performed. Regression tests include uncertain response loss and a failed basket cleanup
+after order persistence, ensuring neither can re-arm a duplicate checkout.

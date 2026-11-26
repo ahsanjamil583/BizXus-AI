@@ -35,6 +35,9 @@ export function loadTenantConfigs(env = process.env, { allowEmpty = false } = {}
     const bridgeToken = String(entry.bridgeToken ?? '').trim();
 
     if (!tenantId) throw new Error(`Tenant #${index + 1} is missing "tenantId".`);
+    if (!/^[a-f0-9]{24}$/i.test(tenantId)) {
+      throw new Error(`Tenant #${index + 1} has an invalid tenantId. Use the dashboard's business ID, or clear the single-business placeholders when using automatic discovery.`);
+    }
     if (!bridgeToken) throw new Error(`Tenant ${tenantId} is missing "bridgeToken".`);
     if (seen.has(tenantId)) throw new Error(`Tenant ${tenantId} is listed more than once.`);
     seen.add(tenantId);

@@ -1,6 +1,6 @@
 import logging
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, File, Form, Header, UploadFile
 
 from app.core.responses import success_response
 from app.schemas.whatsapp_schema import WhatsAppDeliveryAck
@@ -28,6 +28,19 @@ from app.services.whatsapp_service import (
 
 router = APIRouter(tags=["whatsapp-agent"])
 logger = logging.getLogger(__name__)
+
+
+@router.post("/whatsapp/bridge/transcribe")
+async def bridge_transcribe(
+    tenantId: str = Form(...),
+    file: UploadFile = File(...),
+    x_bizxus_bridge_token: str = Header(default="", alias="X-BizXus-Bridge-Token"),
+):
+    from app.services.whatsapp_voice_service import MAX_AUDIO_BYTES, authorize_voice, transcribe_voice
+
+    await authorize_voice(tenantId, x_bizxus_bridge_token)
+    data = await file.read(MAX_AUDIO_BYTES + 1)
+    return success_response("Voice note transcribed.", await transcribe_voice(data))
 
 
 @router.post("/whatsapp/bridge/{tenantId}/outbound/next")

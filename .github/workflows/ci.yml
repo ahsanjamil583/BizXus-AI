@@ -75,5 +75,6 @@ jobs:
 
       - name: Syntax check
         run: |
-          node --check src/index.js
-          node --check src/tenants.js
+          npm ci
+          npm run check
+          npm test

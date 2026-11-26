@@ -141,7 +141,7 @@ def _normalize_text_field(value, fallback: str = "", max_length: int = 500) -> s
 
 
 def _normalize_website_sections(sections, template_code: str) -> list[dict]:
-    if not sections:
+    if sections is None:
         return _default_website_sections(template_code)
     if not isinstance(sections, list):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Website sections must be a list.")

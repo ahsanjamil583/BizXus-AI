@@ -760,6 +760,8 @@ def classify_basket_intent(message_text: str, matched_items: list[dict[str, Any]
             return UPDATE
 
     # A view request only counts when nothing is being added in the same breath.
+    if not matched_items and _contains_phrase(normalized, {"add", "include", "shamil", "daal"}):
+        return ADD  # Ask which product, rather than interpreting "to cart" as VIEW.
     if _contains_phrase(normalized, VIEW_HINTS) and not matched_items:
         return VIEW
 
@@ -1157,6 +1159,14 @@ def plan_basket_actions(
         )
 
     if intent == ADD:
+        # An explicit full name can choose one product. A family name or fuzzy word
+        # shared by equally strong candidates cannot silently choose the first row.
+        named = [item for item in matched_items if normalize_message_text(item.get("name", "")) in normalize_message_text(message_text)]
+        if len(matched_items) > 1 and not named and (
+            matched_items[0].get("agentFuzzyMatch")
+            or matched_items[1].get("agentMatchScore", 0) >= matched_items[0].get("agentMatchScore", 0) * 0.8 > 0
+        ):
+            return BasketPlan(intent=ADD, clarification="Which product do you mean? " + "; ".join(item.get("name", "item") for item in matched_items[:5]))
         selected = _select_items_to_add(message_text, matched_items)
         if not selected:
             return BasketPlan(intent=ADD, clarification="Which item would you like me to add?")
@@ -1185,7 +1195,7 @@ def plan_basket_actions(
 
     if intent == CHECKOUT:
         if not basket_lines:
-            return BasketPlan(intent=CHECKOUT, note="Your cart is empty, so there is nothing to check out yet.")
+            return BasketPlan(intent=CHECKOUT, note="Your cart is empty, so there is nothing to check out yet. Tell me the product name and quantity to add.")
         return BasketPlan(intent=CHECKOUT)
 
     return BasketPlan(intent=NONE)

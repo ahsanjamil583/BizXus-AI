@@ -13,6 +13,8 @@ import makeWASocket, {
 
 import { loadTenantConfigs } from './tenants.js';
 import { validPairingGrant } from './pairing-auth.js';
+import { extractAudioMessage } from './voice-audio.js';
+import { handleVoiceNote, transcribeViaBackend } from './voice-handler.js';
 
 if (!process.env.BIZXUS_API_BASE_URL?.trim()) {
   console.error('Missing required environment variable: BIZXUS_API_BASE_URL');
@@ -241,6 +243,24 @@ class TenantSession {
     const customerText = extractText(message.message)?.trim();
     const displayChatId = await resolveDisplayChatId(socket, message);
     const customerPhone = normalizeJid(displayChatId || chatId);
+    if (extractAudioMessage(message.message)) {
+      this.markAsProcessed(messageId);
+      const generation = this.generation;
+      console.log(`[${this.label}] [IN-VOICE] ${maskChatId(displayChatId)}`);
+      try {
+        await handleVoiceNote({ socket, message, logger, customerPhone,
+          customerName: message.pushName || 'WhatsApp Customer',
+          rawPayload: { chatId, displayChatId, messageTimestamp: message.messageTimestamp },
+          transcribe: (audio) => transcribeViaBackend({ apiBaseUrl: config.apiBaseUrl, tenantId: this.tenantId, bridgeToken: this.config.bridgeToken, audio }),
+          requestReply: (payload) => this.requestBizXusReply(payload, true),
+          onStage: (stage, status) => console.log(`[${this.label}] [VOICE] ${stage}${status ? ` (HTTP ${status})` : ''}`),
+          isCurrent: () => !shuttingDown && generation === this.generation && this.socket === socket });
+      } catch {
+        // Provider/send failures must not expose media, credentials or rerun orders.
+        console.warn(`[${this.label}] Voice reply could not be delivered; check the connection and voice services.`);
+      }
+      return;
+    }
     if (!customerText) {
       console.log(`[${this.label}] [IGNORED] Non-text message from ${maskChatId(displayChatId)}`);
       return;
@@ -283,17 +303,20 @@ class TenantSession {
     }
   }
 
-  async requestBizXusReply(payload) {
+  async requestBizXusReply(payload, includeSpeech = false) {
     const response = await fetch(`${config.apiBaseUrl}/whatsapp/bridge/inbound`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-BizXus-Bridge-Token': this.config.bridgeToken },
       body: JSON.stringify({ tenantId: this.tenantId, connectedNumber: this.connectedNumber, ...payload }),
+      ...(includeSpeech ? { signal: AbortSignal.timeout(90000) } : {}),
     });
     const body = await readJsonResponse(response);
     if (!response.ok) {
-      throw new Error(body?.detail || body?.message || `BizXusAI returned ${response.status}`);
+      const error = new Error(body?.detail || body?.message || `BizXusAI returned ${response.status}`);
+      error.status = response.status;
+      throw error;
     }
-    return body?.data?.reply || '';
+    return includeSpeech ? body?.data : body?.data?.reply || '';
   }
 
   async flushOutbound() {

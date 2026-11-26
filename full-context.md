@@ -7,7 +7,7 @@ behavior that later changes superseded. Test results are labelled by the stage a
 they were executed; this document is not evidence of a fresh whole-project audit.
 
 Historical baseline verified on 2026-09-17, with September addenda preserved below.
-Latest handoff update: **2026-11-17, Asia/Karachi**. Read the following current-state
+Latest handoff update: **2026-11-20, Asia/Karachi**. Read the following current-state
 section before the historical baseline. This update covers the conversation's changes;
 it is not a claim that every older feature was freshly audited on November 17.
 
@@ -21,6 +21,49 @@ Read [chat-summary.md](chat-summary.md) for the detailed conversation history an
 configuration remain the final authority. Never copy secrets into these documents.
 
 ### Workspace, scope, and user preferences
+
+**Latest follow-up — WhatsApp ordering, 20 November:** corrected product typo matching,
+structured contextual references, false model cart claims, unsaved labelled details,
+clipped summaries and missing native checkout confirmation. The existing basket still
+requires a yes/no confirmation to mutate; checkout then reviews saved lines/details
+and requires a separate explicit confirmation. Existing order builders, current-price
+validation, stock reservation and COD/Stripe Test verification are reused. Guest orders
+retain source `website`, linked accounts `customer_portal`, with an internal WhatsApp
+conversation marker. Repeated/retried confirmations share one claimed transaction ID.
+Uncertain submissions block for store review rather than risk a duplicate. Long chats
+now load the latest 50 messages. Voice payment replies include tappable text links.
+No frontend UI, private configuration, real Atlas records or paired sessions changed.
+No contact was messaged or actual Stripe session created by this verification. See
+[docs/whatsapp-ordering-fix.md](docs/whatsapp-ordering-fix.md) for workflow, files,
+guarded local verification commands and remaining end-to-end limitations.
+
+Newly executed November 20 verification: **865 backend tests run, 863 passed, two
+existing cross-instance tests skipped**, including **30 new ordering integration
+tests**. Bridge syntax and **30/30 Node tests passed**. New Python files pass Ruff;
+changed production Python files compiled. No frontend build/browser test was rerun.
+All write tests used isolated local MongoDB and mocked external services. The earlier
+November 17/19 and intermediate development counts below remain historical.
+
+**Latest follow-up — WhatsApp voice notes, 19 November:** adapted only the voice-note
+download/STT/TTS/PTT code from the supplied ZIP into the existing bridge and backend.
+Transcripts use the existing tenant agent and order/confirmation/handoff rules. Regular
+text and outbound queues are preserved. No archive chatbot, experimental calling fork,
+VoIP patch, credentials or bundled dependencies were copied. No UI or Atlas migration.
+Backend Groq credentials stay on the backend; the new STT endpoint validates connected
+tenant tokens, modules, AI budget and rate limits. Default speech uses the ZIP's
+multilingual provider, then Edge, then Windows English speech; failure returns the
+original text without rerunning the agent. English/Urdu voice notes are supported;
+Roman Urdu speech rendering preserves original text and numeric/price sequences.
+
+Fresh checks for November 19: **24 bridge tests passed; 835 backend tests run, 833
+passed, two cross-instance tests skipped**. Eleven backend voice tests are new.
+Synthetic English/Urdu generation and real Groq transcription passed. Edge returned
+403, so it is a fallback with a bounded worker deadline. No actual contact was messaged;
+phone delivery/playback remains unverified. Restart backend/bridge; no private `.env`,
+paired sessions or existing Atlas records changed. See
+[docs/whatsapp-voice-integration.md](docs/whatsapp-voice-integration.md) for scope,
+configuration, external speech providers, safeguards and reproducible checks.
+The November 17 results that follow are historical relative to this integration.
 
 **Latest follow-up — cashier COD collections, 17 November:** authorized cashiers can
 receive cash for delivered/completed website and customer-portal COD orders at

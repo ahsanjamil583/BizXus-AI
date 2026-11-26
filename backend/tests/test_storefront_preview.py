@@ -130,6 +130,24 @@ class StorefrontPreviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.http.get(self.base + f"/items/{self.fixtures['items'][0]['_id']}", headers=self.headers("owner"))).json()["data"]["price"], 250)
         self.assertEqual((await self.http.get(self.public)).status_code, 404)
 
+    async def test_saved_visibility_and_empty_homepage_reach_preview_and_live_store(self):
+        await self.db.tenants.update_one({"_id": self.tenant["_id"]}, {"$set": {"status": "active", "websiteStatus": "published"}})
+        update_url = f"/api/v1/tenants/{self.tenant['_id']}"
+        owner = self.headers("owner")
+        sections = [
+            {"type": "catalog", "label": "Products", "order": 2, "visible": False, "content": {}},
+            {"type": "hero", "label": "Welcome", "order": 1, "visible": True, "content": {}},
+        ]
+        with patch("app.services.tenant_service.index_tenant_profile_for_rag"):
+            for submitted, expected in ((sections, sections[::-1]), ([], [])):
+                saved = await self.http.put(update_url, headers=owner, json={"websiteSettings": {"sections": submitted}})
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertEqual(saved.json()["data"]["websiteSettings"]["sections"], expected)
+                for path, headers in ((self.base, owner), (self.public, {})):
+                    response = await self.http.get(path, headers=headers)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(response.json()["data"]["websiteSettings"]["sections"], expected)
+
     async def test_expired_sessions_and_deleted_businesses_are_rejected(self):
         token = security.create_token(str(self.users["owner"]["_id"]), "access", timedelta(minutes=-1))
         self.assertEqual((await self.http.get(self.base, headers={"Authorization": f"Bearer {token}"})).status_code, 401)

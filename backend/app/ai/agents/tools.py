@@ -707,6 +707,18 @@ async def retrieve_sellable_items(tenant: dict[str, Any]) -> list[dict[str, Any]
 MAX_RANKED_ITEMS = 8
 
 
+def _one_letter_typo(left: str, right: str) -> bool:
+    """Conservative name suggestions; execution still requires confirmation."""
+    if min(len(left), len(right)) < 6 or not left.isascii() or not right.isascii():
+        return False
+    if not left.isalpha() or not right.isalpha() or abs(len(left) - len(right)) > 1:
+        return False
+    if len(left) == len(right):
+        return sum(a != b for a, b in zip(left, right)) == 1
+    short, long = sorted((left, right), key=len)
+    return any(long[:i] + long[i + 1:] == short for i in range(len(long)))
+
+
 def rank_matching_items(message_text: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ranked_items: list[tuple[dict[str, Any], int]] = []
     budget = extract_budget_constraint(message_text)
@@ -725,6 +737,13 @@ def rank_matching_items(message_text: str, items: list[dict[str, Any]]) -> list[
         if item_score >= 25:
             enriched = {**item, "agentMatchScore": item_score, "agentMatchedVariant": variant}
             ranked_items.append((enriched, item_score))
+    if not ranked_items:
+        # Only a fallback for a missing literal match, only long product-name words.
+        # Never fuzzy-match prices, doses, IDs, descriptions or short drug names.
+        words = tokenize(message_text)
+        for item in items:
+            if any(_one_letter_typo(word, name) for word in words for name in tokenize(str(item.get("name", "")))):
+                ranked_items.append(({**item, "agentMatchScore": 60, "agentFuzzyMatch": True, "agentMatchedVariant": None}, 60))
     ranked_items.sort(key=lambda row: row[1], reverse=True)
     if ranked_items and ranked_items[0][1] >= 120:
         return [row[0] for row in ranked_items[:MAX_RANKED_ITEMS] if row[1] >= max(25, ranked_items[0][1] * 0.35)]
@@ -1341,10 +1360,14 @@ def _trim_to_width(line: str, width: int) -> str:
     return (trimmed or line[:width].rstrip()) + "..."
 
 
-def clean_customer_reply(reply_text: str, channel: str = "customer_portal") -> str:
+def clean_customer_reply(reply_text: str, channel: str = "customer_portal", *, preserve_complete: bool = False) -> str:
     text = str(reply_text or "").strip()
     text = re.sub(r"\b(?:tool|rag|vector|embedding|chunk|metadata|confidence|sourceType|matchType)\s*[:=]\s*\S+", "", text, flags=re.IGNORECASE)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    if channel == "whatsapp" and preserve_complete:
+        # Saved cart summaries, confirmation instructions and payment links must not
+        # be shortened like model prose. The bridge supports full native messages.
+        return re.sub(r"\x2a{2,}(.+?)\x2a{2,}", r"*\1*", text, flags=re.DOTALL)
     if channel == "whatsapp":
         lines = [line.strip(" -") for line in text.splitlines() if line.strip()]
         compact = []

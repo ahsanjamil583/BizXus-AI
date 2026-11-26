@@ -588,7 +588,7 @@ export function PublicWebsiteSettings() {
           {/* ─── 3. Sections ─── */}
           <OwnerPanel
             title="3. Choose what people see"
-            description="Order of your page from top to bottom. Hide or remove anything you don’t need."
+            description="Arrange the sections on your storefront homepage. Hide or remove any section you don’t need."
             action={
               addableSections.length > 0 ? (
                 <div className="flex flex-wrap gap-1.5">

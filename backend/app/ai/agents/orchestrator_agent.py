@@ -482,6 +482,7 @@ async def run_customer_agent(
     basket=None,
     pending_confirmation: dict[str, Any] | None = None,
     outcome: dict[str, Any] | None = None,
+    conversation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run the phase-23 agent tool layer.
 
@@ -528,6 +529,10 @@ async def run_customer_agent(
 
     state.items = await retrieve_sellable_items(state.tenant)
     state.matchedItems = rank_matching_items(effective_message, state.items)
+    if channel == "whatsapp" and not state.matchedItems:
+        from app.services.whatsapp_ordering_service import resolve_product_reference
+
+        state.matchedItems = resolve_product_reference(user_message, state.items, (conversation or {}).get("catalogReference"))
     state.add_event(
         agent="catalog_agent",
         tool="catalog_search_tool",
@@ -625,9 +630,15 @@ async def run_customer_agent(
         # burgers" then "ok" added two more, and "cancel everything" then "yes" became
         # "cancel everything yes", which matched a negative hint and read as a refusal.
         # The basket tracks its own confirmation through `pending_confirmation`.
-        state.basket, state.basketPlan, state.basketActions, state.pendingConfirmation = await _run_basket_step(
-            basket, user_message, state.matchedItems, pending_confirmation, outcome
-        )
+        if channel == "whatsapp" and ((conversation or {}).get("whatsappCheckout") or {}).get("status") == "creating":
+            state.basket = await basket.summary()
+            state.basketPlan = BasketPlan(intent=NONE).public_dict()
+            state.basketActions = ExecutionResult(blocked="checkout_processing").public_dict()
+            state.pendingConfirmation = {}
+        else:
+            state.basket, state.basketPlan, state.basketActions, state.pendingConfirmation = await _run_basket_step(
+                basket, user_message, state.matchedItems, pending_confirmation, outcome
+            )
         allowed_fulfillment = (
             ((state.tenant.get("settings") or {}).get("categoryHints") or {}).get("fulfillment") or {}
         ).get("allowedTypes") or ["none", "pickup", "delivery"]
@@ -695,6 +706,15 @@ async def run_customer_agent(
             },
         )
 
+    whatsapp_checkout_reply = None
+    if channel == "whatsapp" and basket is not None and state.safety.get("allowed", True):
+        from app.services.whatsapp_ordering_service import advance_checkout
+
+        whatsapp_checkout_reply = await advance_checkout(state, basket, conversation, pending_confirmation)
+        # A model-generated draft is a suggestion, not a saved cart. On WhatsApp the
+        # conversational draft must describe only storage-backed lines.
+        state.draftOrder = {"items": state.basket.get("lines", [])} if not state.basket.get("isEmpty", True) else {}
+
     stock_summary = summarize_stock_tool(state.draftOrder, state.matchedItems)
     state.add_event(
         agent="stock_agent",
@@ -729,7 +749,9 @@ async def run_customer_agent(
     )
 
     basket_reply = _basket_reply(state)
-    if basket_reply and state.safety.get("allowed", True):
+    if whatsapp_checkout_reply is not None:
+        state.replyText, state.responseSource = whatsapp_checkout_reply, "whatsapp_checkout"
+    elif basket_reply and state.safety.get("allowed", True):
         # The basket did something, so say exactly that. Handing this to a model would
         # risk it describing a change that did not happen.
         state.replyText, state.responseSource = basket_reply, "basket_agent"
@@ -751,7 +773,11 @@ async def run_customer_agent(
             # A blocked turn that also dropped an outstanding question: the customer gets
             # the refusal AND is told the question is gone, rather than one or the other.
             state.replyText = f"{state.replyText} {basket_reply}".strip()
-    state.replyText = clean_customer_reply(state.replyText, state.channel)
+        if channel == "whatsapp" and basket is not None and state.safety.get("allowed", True):
+            from app.services.whatsapp_ordering_service import ground_model_reply
+
+            state.replyText = ground_model_reply(state.replyText, state.basket)
+    state.replyText = clean_customer_reply(state.replyText, state.channel, preserve_complete=state.responseSource in {"basket_agent", "whatsapp_checkout"})
     catalog_items = select_catalog_for_prompt(state.matchedItems, state.items, state.intentProfile)
     state.add_event(
         agent="response_agent",
@@ -800,6 +826,8 @@ async def run_customer_agent(
         "toolCalls": [event.to_dict() for event in state.toolEvents],
         "meta": state.meta,
         "matches": [_safe_item_summary(item) for item in state.matchedItems[:5]],
+        **({"catalogReference": {"at": datetime.now(timezone.utc), "itemIds": [str(item["_id"]) for item in state.matchedItems[:8]]}}
+           if channel == "whatsapp" and state.matchedItems else {}),
     }
 
 

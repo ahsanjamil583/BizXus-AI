@@ -59,8 +59,10 @@ async def save_message(
 
 async def load_conversation_messages(conversation_id: ObjectId) -> list[dict]:
     db = get_database()
-    cursor = db.messages.find({"conversationId": conversation_id}).sort("createdAt", 1).limit(50)
-    return [serialize_document(message) async for message in cursor]
+    # Fetch the newest window, then present it chronologically. Ascending + limit
+    # kept the FIRST 50 messages forever, replaying stale drafts in long WhatsApp chats.
+    cursor = db.messages.find({"conversationId": conversation_id}).sort([("createdAt", -1), ("_id", -1)]).limit(50)
+    return list(reversed([serialize_document(message) async for message in cursor]))
 
 
 async def get_or_create_customer_conversation(tenant: dict, current_user: dict) -> dict:
@@ -273,6 +275,7 @@ async def build_ai_turn(
             basket=basket,
             pending_confirmation=pending,
             outcome=outcome,
+            conversation=conversation,
         )
     except Exception:
         # The claim is a lock, not a consumption. If the turn dies the customer gets no

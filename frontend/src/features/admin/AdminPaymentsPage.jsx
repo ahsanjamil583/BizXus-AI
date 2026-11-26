@@ -54,10 +54,10 @@ export function AdminPaymentsPage() {
         icon={CreditCard}
         description="Payment records across every business, and whether Stripe is still talking to us."
         stats={[
-          { label: "Records", value: summary.totalPaymentRecords || 0, hint: "Across all businesses", icon: CreditCard },
-          { label: "Settled", value: summary.stripePaidAmount || 0, format: formatCompactMoney, hint: `${summary.stripePaidCount || 0} payments`, icon: CheckCircle2, tone: "approve" },
-          { label: "Awaiting", value: summary.stripePendingAmount || 0, format: formatCompactMoney, hint: "Not yet confirmed by Stripe", icon: CreditCard, tone: summary.stripePendingAmount ? "pending" : "approve" },
-          { label: "Webhook failures", value: failedWebhooks, hint: failedWebhooks ? "Needs attention" : "All processing", icon: AlertTriangle, tone: failedWebhooks ? "danger" : "approve" },
+          { label: "Records", value: String(summary.totalPaymentRecords ?? 0), hint: "Across all businesses", icon: CreditCard },
+          { label: "Settled", value: formatCompactMoney(summary.stripePaidAmount), hint: `${summary.stripePaidCount || 0} payments`, icon: CheckCircle2, tone: "approve" },
+          { label: "Awaiting", value: formatCompactMoney(summary.stripePendingAmount), hint: "Not yet confirmed by Stripe", icon: CreditCard, tone: summary.stripePendingAmount ? "pending" : "approve" },
+          { label: "Webhook failures", value: String(failedWebhooks), hint: failedWebhooks ? "Needs attention" : "All processing", icon: AlertTriangle, tone: failedWebhooks ? "danger" : "approve" },
         ]}
       />
 
