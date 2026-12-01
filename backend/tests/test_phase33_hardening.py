@@ -114,7 +114,7 @@ class CatalogInPromptTests(unittest.TestCase):
         )
         self.assertIn("Brown Leather Loafers", prompt)
         self.assertIn("6,200", prompt)
-        self.assertIn("never invent an item", prompt)
+        self.assertIn("never invent an item", prompt.casefold())
 
     def test_empty_catalog_is_stated_not_omitted(self):
         self.assertIn("No catalog items available", format_catalog_for_prompt([]))

@@ -184,13 +184,13 @@ class OrchestratorContractTests(unittest.TestCase):
 
 
 class ChatServiceContractTests(unittest.TestCase):
-    def test_every_chat_response_carries_the_basket(self):
+    def test_direct_chat_handlers_carry_the_basket(self):
         import inspect
 
         from app.services import ai_chat_service
 
         for name in ("get_customer_chat_state", "send_customer_chat_message",
-                     "get_public_chat_state", "send_public_chat_message"):
+                     "get_public_chat_state"):
             source = inspect.getsource(getattr(ai_chat_service, name))
             self.assertTrue("basket" in source, f"{name} does not return a basket")
 

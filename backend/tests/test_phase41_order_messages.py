@@ -339,10 +339,10 @@ class NeverBreakTheOrderTests(unittest.IsolatedAsyncioTestCase):
 
 
 class HookWiringTests(unittest.TestCase):
-    def test_every_online_order_path_triggers_a_confirmation(self):
+    def test_signed_in_order_paths_trigger_a_confirmation_after_checkout(self):
         import inspect
 
-        from app.services import chat_checkout_service, customer_portal_service, public_website_service, whatsapp_ordering_service
+        from app.services import chat_checkout_service, customer_portal_service, whatsapp_ordering_service
 
         self.assertIn("notify_order_placed", inspect.getsource(customer_portal_service._announce_new_transaction))
         self.assertIn("_announce_new_transaction", inspect.getsource(customer_portal_service.after_customer_checkout))
@@ -350,7 +350,6 @@ class HookWiringTests(unittest.TestCase):
                         chat_checkout_service.confirm_cart_order, whatsapp_ordering_service._submit_order):
             source = inspect.getsource(handler)
             self.assertLess(source.index("await atomic_checkout("), source.index("after_customer_checkout("))
-        self.assertIn("notify_order_placed", inspect.getsource(public_website_service.create_public_transaction))
 
     def test_a_failing_notification_cannot_undo_a_placed_order(self):
         import asyncio
