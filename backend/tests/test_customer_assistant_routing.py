@@ -22,6 +22,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from bson import ObjectId
+from fastapi import HTTPException
 from motor.motor_asyncio import AsyncIOMotorClient
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -30,15 +31,16 @@ if str(BACKEND_DIR) not in sys.path:
 
 import app.db.mongodb as mongodb
 from app.services import marketplace_ai_service as market
+from app.services.customer_guidance_service import guidance_reply
 from app.services.marketplace_ai_service import (
     fallback_plan,
     run_marketplace_discovery,
     sanitize_plan,
     verify_plan_city,
 )
-from app.services.customer_guidance_service import guidance_reply
 from app.services.shopping_context_service import ShoppingContext
 from tests.local_mongo import local_test_mongo_uri
+
 
 def _no_providers():
     return [
@@ -595,7 +597,7 @@ class CustomerAssistantMongoTests(unittest.IsolatedAsyncioTestCase):
         # The BXA read-only marketplace boundary: no cart write is reachable from here.
         for tool in ("business_catalog", "business_knowledge", "basket", "order_draft", "focused_product"):
             with self.subTest(tool=tool):
-                with self.assertRaises(Exception):
+                with self.assertRaises(HTTPException):
                     self.ctx.require(tool)
         self.ctx.require("marketplace_catalog")
 

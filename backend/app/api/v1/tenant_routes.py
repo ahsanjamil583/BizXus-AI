@@ -1,10 +1,19 @@
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends, File, Response, UploadFile
-from datetime import datetime, timezone
 
 from app.core.responses import success_response
 from app.core.security import get_current_business_user
 from app.schemas.tenant_schema import TenantCreateRequest, TenantUpdateRequest
-from app.services.tenant_service import create_tenant, get_business_setup_status, get_tenant, list_my_tenants, publish_tenant, unpublish_tenant, update_tenant
+from app.services.tenant_service import (
+    create_tenant,
+    get_business_setup_status,
+    get_tenant,
+    list_my_tenants,
+    publish_tenant,
+    unpublish_tenant,
+    update_tenant,
+)
 
 router = APIRouter(prefix="/tenants", tags=["tenants"])
 
@@ -18,7 +27,7 @@ async def upload_logo(tenantId: str, file: UploadFile = File(...), current_user:
     oid = parse_object_id(tenantId, "tenantId")
     await get_owned_tenant_or_403(oid, current_user)
     stored = await store_profile_image(f"business-logos/{tenantId}", file)
-    await get_database().tenants.update_one({"_id": oid}, {"$set": {"logo": stored, "updatedAt": datetime.now(timezone.utc)}})
+    await get_database().tenants.update_one({"_id": oid}, {"$set": {"logo": stored, "updatedAt": datetime.now(UTC)}})
     return success_response("Business logo updated.", serialize_document(await get_owned_tenant_or_403(oid, current_user)))
 
 

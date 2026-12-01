@@ -1,5 +1,5 @@
-import logging
 import hashlib
+import logging
 import math
 import re
 
@@ -20,7 +20,7 @@ def _normalize_text(text: str) -> str:
 
 
 def _hashed_index(token: str, salt: str) -> tuple[int, int]:
-    digest = hashlib.sha256(f"{salt}:{token}".encode("utf-8")).digest()
+    digest = hashlib.sha256(f"{salt}:{token}".encode()).digest()
     index = int.from_bytes(digest[:4], "big") % EMBEDDING_DIMENSION
     sign = 1 if digest[4] % 2 == 0 else -1
     return index, sign

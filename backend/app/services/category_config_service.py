@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from bson import ObjectId
 from fastapi import HTTPException, status
@@ -247,7 +247,7 @@ async def apply_category_default_custom_fields(tenant_oid: ObjectId, category: d
         return
 
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for index, field in enumerate(defaults, start=1):
         if not isinstance(field, dict):
             continue

@@ -16,17 +16,15 @@ inventory.
 from __future__ import annotations
 
 import asyncio
-
 import csv
 import io
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 from bson import ObjectId
 from fastapi import HTTPException, UploadFile, status
-from uuid import uuid4
-
 from openpyxl import load_workbook
 from pymongo.errors import DuplicateKeyError
 
@@ -34,8 +32,8 @@ from app.core.object_ids import parse_object_id, serialize_document
 from app.core.permissions import get_owned_tenant_or_403
 from app.db.mongodb import get_database
 from app.services.customer_service import sync_customer_stats_for_transaction
-from app.services.payment_service import write_reconciling_payment_record
 from app.services.localization_service import normalize_optional_email, normalize_optional_pk_phone_or_blank
+from app.services.payment_service import write_reconciling_payment_record
 from app.services.transaction_number_service import generate_transaction_number
 from app.services.transaction_workflow_service import (
     get_allowed_payment_statuses,
@@ -173,18 +171,18 @@ def parse_import_date(value: Any) -> datetime | None:
     if value is None or value == "":
         return None
     if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
     text = str(value).strip()
     if not text:
         return None
     for fmt in _DATE_FORMATS:
         try:
-            return datetime.strptime(text, fmt).replace(tzinfo=timezone.utc)
+            return datetime.strptime(text, fmt).replace(tzinfo=UTC)
         except ValueError:
             continue
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
     except ValueError:
         return None
 
@@ -222,7 +220,7 @@ async def _read_sheet_rows(file: UploadFile) -> tuple[list[str], list[list[Any]]
         except UnicodeDecodeError:
             text = payload.decode("latin-1")
         reader = csv.reader(io.StringIO(text))
-        rows = [row for row in reader]
+        rows = list(reader)
     elif filename.endswith(".xls"):
         # openpyxl reads the OOXML format only. Saying so is more useful than a parser
         # traceback, because "save as .xlsx" is a ten-second fix in Excel.
@@ -283,9 +281,9 @@ def _parse_rows(headers: list[str], data_rows: list[list[Any]]) -> tuple[list[di
 
     for offset, row in enumerate(data_rows):
         row_number = offset + 2  # 1-based, and row 1 is the header
-        def cell(key: str) -> Any:
+        def cell(key: str, values=row) -> Any:
             index = header_map.get(key)
-            return row[index] if index is not None and index < len(row) else None
+            return values[index] if index is not None and index < len(values) else None
 
         parsed = {
             "rowNumber": row_number,
@@ -472,7 +470,7 @@ async def confirm_order_import(tenant_id: str, payload, user: dict) -> dict:
     if len(payload.rows) > MAX_IMPORT_ROWS:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"At most {MAX_IMPORT_ROWS} orders can be imported at once.")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     import_record = {
         "tenantId": tenant_oid,
         "fileName": str(payload.fileName or "imported-orders")[:255],
@@ -523,8 +521,8 @@ async def confirm_order_import(tenant_id: str, payload, user: dict) -> dict:
                 "skipped": skipped[:500],
                 "importedValue": round(imported_value, 2),
                 "status": final_status,
-                "completedAt": datetime.now(timezone.utc),
-                "updatedAt": datetime.now(timezone.utc),
+                "completedAt": datetime.now(UTC),
+                "updatedAt": datetime.now(UTC),
             }
         },
     )

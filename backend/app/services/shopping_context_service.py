@@ -1,6 +1,6 @@
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from bson import ObjectId
 from fastapi import HTTPException
@@ -112,7 +112,7 @@ async def get_owned_shopping_conversation(conversation_id: str, customer_id: Obj
 async def get_or_create_shopping_conversation(tenant: dict | None, customer_id: ObjectId) -> dict:
     conversations = get_database().conversations
     query = {**_owned_chat_query(customer_id), "tenantId": tenant["_id"] if tenant else None}
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     try:
         return await conversations.find_one_and_update(query, {"$setOnInsert": {
             **query,
@@ -135,7 +135,7 @@ def unlocked_shopping_conversation(now: datetime) -> dict:
 @asynccontextmanager
 async def shopping_conversation_lock(conversation: dict):
     conversations = get_database().conversations
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     token = ObjectId()
     query = {**_owned_chat_query(conversation["customerUserId"]), "_id": conversation["_id"]}
     locked = await conversations.find_one_and_update(
@@ -185,7 +185,7 @@ async def save_shopping_context(conversation: dict, context: dict) -> dict:
     saved = {**context, "revision": stored.get("revision", 0) + 1}
     updated = await get_database().conversations.find_one_and_update(
         {"_id": conversation["_id"], "shoppingLease.token": conversation["shoppingLease"]["token"]},
-        {"$set": {"shoppingContext": saved, "pendingOrderDraft": {}, "pendingBasketConfirmation": {}, "updatedAt": datetime.now(timezone.utc)}, "$unset": {"chatCheckoutReview": ""}},
+        {"$set": {"shoppingContext": saved, "pendingOrderDraft": {}, "pendingBasketConfirmation": {}, "updatedAt": datetime.now(UTC)}, "$unset": {"chatCheckoutReview": ""}},
         return_document=ReturnDocument.AFTER,
     )
     if not updated:

@@ -208,8 +208,8 @@ class ChatServiceContractTests(unittest.TestCase):
         """The previous version of this test asserted on the source text, which is why it
         passed while `normalized_phone` was an undefined local: the string was present,
         the binding was not. Compiling the function's own scope catches that."""
-        import symtable
         import inspect
+        import symtable
 
         from app.services import whatsapp_service
 

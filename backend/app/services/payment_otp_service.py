@@ -17,9 +17,8 @@ logged, or returned.
 from __future__ import annotations
 
 import asyncio
-
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from math import ceil
 
 from bson import ObjectId
@@ -45,7 +44,7 @@ STATUS_SUPERSEDED = "superseded"
 def as_aware_utc(value: datetime | None) -> datetime | None:
     if not value:
         return None
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 def _challenge_public(challenge: dict, *, now: datetime | None = None) -> dict:
@@ -53,7 +52,7 @@ def _challenge_public(challenge: dict, *, now: datetime | None = None) -> dict:
 
     No code, no hash. Only what a countdown and an attempts counter need.
     """
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     expires_at = as_aware_utc(challenge.get("expiresAt"))
     max_attempts = int(challenge.get("maxAttempts", settings.payment_otp_max_attempts))
     attempts = int(challenge.get("attempts", 0))
@@ -140,7 +139,7 @@ async def start_payment_challenge(
     send - and is never written anywhere.
     """
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     resend_count = 0
     if is_resend:
@@ -188,7 +187,7 @@ async def start_payment_challenge(
         # is told to retry rather than left staring at a code that never arrives.
         await db[CHALLENGE_COLLECTION].update_one(
             {"_id": document["_id"]},
-            {"$set": {"status": STATUS_SUPERSEDED, "deliveryStatus": "failed", "updatedAt": datetime.now(timezone.utc)}},
+            {"$set": {"status": STATUS_SUPERSEDED, "deliveryStatus": "failed", "updatedAt": datetime.now(UTC)}},
         )
         logger.error("Payment OTP email failed for record %s: %s", payment_record_id, exc)
         raise HTTPException(
@@ -198,7 +197,7 @@ async def start_payment_challenge(
 
     await db[CHALLENGE_COLLECTION].update_one(
         {"_id": document["_id"]},
-        {"$set": {"deliveryStatus": "sent", "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"deliveryStatus": "sent", "updatedAt": datetime.now(UTC)}},
     )
     document["deliveryStatus"] = "sent"
     return _challenge_public(document, now=now)
@@ -219,7 +218,7 @@ async def consume_challenge(payment_record_id: ObjectId, provider: str, code: st
     the client should act on, and none of them says anything about the expected value.
     """
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     submitted = mock_otp.normalize_payment_otp_code(code)
     if len(submitted) != mock_otp.PAYMENT_OTP_CODE_LENGTH:

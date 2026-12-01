@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from bson import ObjectId
@@ -55,7 +55,7 @@ def resolve_requested_variant(item: dict[str, Any], requested: Any) -> tuple[int
         try:
             selected_index_int = int(selected_index)
         except (TypeError, ValueError):
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid selected variant.")
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid selected variant.") from None
         for index, variant in variants:
             if index == selected_index_int:
                 return index, variant
@@ -169,7 +169,7 @@ async def claim_order_submission(db, tenant_id, fingerprint_parts: list[str], *,
     from pymongo.errors import DuplicateKeyError
 
     fingerprint = sha256("|".join(str(part) for part in fingerprint_parts).encode("utf-8")).hexdigest()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     try:
         await db.order_submission_claims.insert_one(
             {

@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from app.core.module_guard import is_tenant_module_enabled
@@ -18,7 +18,7 @@ def report_is_due(config: dict, now: datetime) -> bool:
 
 async def run_due_reports():
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     async for config in db.report_delivery_settings.find({"enabled": True}):
         try:
             if not report_is_due(config, now):

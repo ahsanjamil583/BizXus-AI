@@ -1,8 +1,7 @@
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends
 
 from app.core.responses import success_response
 from app.core.security import get_current_business_user
-from app.schemas.customer_portal_schema import CustomerChatMessageRequest
 from app.services.ai_chat_service import get_owner_conversation_detail, list_owner_conversations
 from app.services.rag_index_service import get_tenant_rag_status, reindex_tenant_knowledge_for_owner
 

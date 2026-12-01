@@ -6,6 +6,7 @@ payloads, and diagnostic routes that published secrets.
 """
 
 import unittest
+from datetime import UTC
 from unittest.mock import patch
 
 from app.ai.agents.tools import (
@@ -163,12 +164,12 @@ class StripeWebhookSignatureTests(unittest.TestCase):
     def test_valid_signature_is_accepted(self):
         import hashlib
         import hmac
-        from datetime import datetime, timezone
+        from datetime import datetime
 
         from app.services import payment_service
 
         secret, payload = "whsec_test", b'{"id":"evt_1"}'
-        timestamp = str(int(datetime.now(timezone.utc).timestamp()))
+        timestamp = str(int(datetime.now(UTC).timestamp()))
         digest = hmac.new(secret.encode(), b"%s.%s" % (timestamp.encode(), payload), hashlib.sha256).hexdigest()
         with patch.object(payment_service.settings, "stripe_webhook_secret", secret):
             self.assertTrue(payment_service._verify_stripe_signature(payload, f"t={timestamp},v1={digest}"))
@@ -188,12 +189,12 @@ class StripeWebhookSignatureTests(unittest.TestCase):
     def test_tampered_payload_is_rejected(self):
         import hashlib
         import hmac
-        from datetime import datetime, timezone
+        from datetime import datetime
 
         from app.services import payment_service
 
         secret = "whsec_test"
-        timestamp = str(int(datetime.now(timezone.utc).timestamp()))
+        timestamp = str(int(datetime.now(UTC).timestamp()))
         digest = hmac.new(secret.encode(), b"%s.%s" % (timestamp.encode(), b'{"id":"evt_1"}'), hashlib.sha256).hexdigest()
         with patch.object(payment_service.settings, "stripe_webhook_secret", secret):
             self.assertFalse(payment_service._verify_stripe_signature(b'{"id":"evt_TAMPERED"}', f"t={timestamp},v1={digest}"))
@@ -266,7 +267,7 @@ class ProductionRefusesDemoDeliveryTests(unittest.TestCase):
     one silently turns account recovery into a bypass or a dead end.
     """
 
-    BASE = dict(_env_file=None, app_env="production", debug=False, jwt_secret_key="x" * 48, bcrypt_rounds=12)
+    BASE = {"_env_file": None, "app_env": "production", "debug": False, "jwt_secret_key": "x" * 48, "bcrypt_rounds": 12}
 
     def _settings(self, **overrides):
         return Settings(**{**self.BASE, "otp_demo_mode": False, "sms_provider": "http", **overrides})

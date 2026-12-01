@@ -1,6 +1,7 @@
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
 from app.services.smart_order_service import MAX_LINE_QUANTITY  # one definition of the per-line cap
 
 

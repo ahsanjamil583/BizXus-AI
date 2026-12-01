@@ -7,7 +7,7 @@ service layer so neither receipt builder has to import the other's module.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from html import escape
 from typing import Any
 
@@ -22,7 +22,7 @@ def format_receipt_money(value: Any, currency: str = "PKR") -> str:
 
 def format_receipt_date(value: Any) -> str:
     if isinstance(value, datetime):
-        return value.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        return value.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
     return escape(str(value or "-"))
 
 

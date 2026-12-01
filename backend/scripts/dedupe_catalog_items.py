@@ -16,7 +16,7 @@ import argparse
 import asyncio
 import sys
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -58,10 +58,10 @@ async def dedupe(apply_changes: bool) -> int:
     skipped = 0
     vectors_removed = 0
 
-    for key, items in groups.items():
+    for items in groups.values():
         if len(items) < 2:
             continue
-        items.sort(key=lambda row: (row.get("createdAt") or datetime.min.replace(tzinfo=timezone.utc), str(row["_id"])))
+        items.sort(key=lambda row: (row.get("createdAt") or datetime.min.replace(tzinfo=UTC), str(row["_id"])))
         keeper, duplicates = items[0], items[1:]
         tenant = await db.tenants.find_one({"_id": keeper.get("tenantId")}, {"name": 1})
         print(f"\n{(tenant or {}).get('name', '?')} — {keeper.get('name')!r} x{len(items)}")
@@ -94,7 +94,7 @@ async def dedupe(apply_changes: bool) -> int:
                         "$set": {
                             "status": "archived",
                             "archivedReason": "duplicate_of:" + str(keeper["_id"]),
-                            "updatedAt": datetime.now(timezone.utc),
+                            "updatedAt": datetime.now(UTC),
                         }
                     },
                 )

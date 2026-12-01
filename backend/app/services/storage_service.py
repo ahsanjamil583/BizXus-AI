@@ -19,6 +19,7 @@ async def store_profile_image(directory: str, file: UploadFile) -> dict:
     import asyncio
     import io
     import warnings
+
     from PIL import Image, UnidentifiedImageError
 
     if file.content_type not in ALLOWED_IMAGE_TYPES:

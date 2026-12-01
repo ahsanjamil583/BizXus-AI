@@ -1,19 +1,19 @@
-from datetime import datetime, timezone
 import re
 import secrets
+from datetime import UTC, datetime
 
 from bson import ObjectId
 from fastapi import HTTPException, status
 
-from app.core.object_ids import parse_object_id, serialize_document
 from app.core.feature_access import active_business_modules, provision_business_modules
 from app.core.module_guard import ensure_tenant_module_enabled
+from app.core.object_ids import parse_object_id, serialize_document
 from app.core.permissions import get_owned_tenant_or_403
 from app.core.slug import generate_unique_tenant_slug
 from app.db.mongodb import get_database
 from app.db.seeders.seed_business_categories import seed_business_categories
 from app.services.category_config_service import apply_category_default_custom_fields, build_tenant_category_hints
-from app.services.localization_service import PAKISTAN_PROVINCES, get_language_mode, normalize_optional_email, normalize_optional_pk_phone, normalize_province
+from app.services.localization_service import get_language_mode, normalize_optional_email, normalize_optional_pk_phone, normalize_province
 from app.services.rag_index_service import index_tenant_profile_for_rag
 
 ALLOWED_WEBSITE_TEMPLATES = {"default", "catalog", "service"}
@@ -61,11 +61,11 @@ def _merge_tenant_settings(base_settings: dict | None, extra_settings: dict | No
     if extra_settings:
         merged.update(extra_settings)
     merged["languageMode"] = get_language_mode(merged)
-    onboarding = dict((merged.get("onboarding") or {}))
+    onboarding = dict(merged.get("onboarding") or {})
     if tenant_snapshot is not None:
         phase3 = _compute_phase3_onboarding({**tenant_snapshot, "settings": merged})
         if phase3["isComplete"] and not phase3.get("completedAt"):
-            phase3["completedAt"] = datetime.now(timezone.utc).isoformat()
+            phase3["completedAt"] = datetime.now(UTC).isoformat()
         onboarding["phase3"] = phase3
         merged["onboarding"] = onboarding
     return merged
@@ -159,7 +159,7 @@ def _normalize_website_sections(sections, template_code: str) -> list[dict]:
         try:
             order = int(raw_order)
         except (TypeError, ValueError):
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Website section order must be numeric.")
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Website section order must be numeric.") from None
         if order < 1:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Website section order must be at least 1.")
         normalized.append(
@@ -445,12 +445,11 @@ async def _validate_tenant_publish_ready(tenant: dict) -> dict:
 
 async def create_tenant(payload, owner: dict) -> dict:
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     _validate_owner_settings({}, payload.settings, owner)
     category = await _get_active_business_category(payload.businessCategoryId)
     category_id = category["_id"] if category else None
     website_hints = category.get("websiteHints", {}) if category else {}
-    fulfillment_hints = category.get("fulfillmentHints", {}) if category else {}
 
     tenant = {
         "name": payload.name,
@@ -498,7 +497,7 @@ async def update_tenant(tenant_id: str, payload, user: dict) -> dict:
     tenant_oid = parse_object_id(tenant_id, "tenantId")
     existing = await get_owned_tenant_or_403(tenant_oid, user)
     _validate_owner_settings(existing, payload.settings, user)
-    update = {"updatedAt": datetime.now(timezone.utc)}
+    update = {"updatedAt": datetime.now(UTC)}
     for key in ["name", "description", "contact", "address", "settings", "websiteSettings"]:
         value = getattr(payload, key)
         if value is not None:
@@ -594,8 +593,8 @@ async def decide_business_identity(tenant_id, payload, user):
     if review.get("status") != "pending" or review.get("requestId") != payload.requestId:
         raise HTTPException(409, "This request has changed or has already been reviewed. Refresh the page.")
     update = {"identityReview.status": payload.status, "identityReview.note": payload.note,
-              "identityReview.reviewedBy": user["_id"], "identityReview.reviewedAt": datetime.now(timezone.utc),
-              "updatedAt": datetime.now(timezone.utc)}
+              "identityReview.reviewedBy": user["_id"], "identityReview.reviewedAt": datetime.now(UTC),
+              "updatedAt": datetime.now(UTC)}
     category = None
     if payload.status == "approved":
         changes = review["changes"]
@@ -626,7 +625,7 @@ async def publish_tenant(tenant_id: str, user: dict) -> dict:
     tenant = await get_owned_tenant_or_403(tenant_oid, user)
     await ensure_tenant_module_enabled(tenant_oid, "website_builder")
     criteria = await _validate_tenant_publish_ready(tenant)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     await db.tenants.update_one(
         {"_id": tenant_oid},
         {
@@ -652,7 +651,7 @@ async def unpublish_tenant(tenant_id: str, user: dict) -> dict:
     await get_owned_tenant_or_403(tenant_oid, user)
     await db.tenants.update_one(
         {"_id": tenant_oid},
-        {"$set": {"websiteStatus": "unpublished", "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"websiteStatus": "unpublished", "updatedAt": datetime.now(UTC)}},
     )
     tenant = await get_owned_tenant_or_403(tenant_oid, user)
     await index_tenant_profile_for_rag(tenant)
@@ -667,6 +666,6 @@ async def audit_log(action: str, actor_id: ObjectId, tenant_id: ObjectId | None 
             "actorUserId": actor_id,
             "tenantId": tenant_id,
             "metadata": metadata or {},
-            "createdAt": datetime.now(timezone.utc),
+            "createdAt": datetime.now(UTC),
         }
     )

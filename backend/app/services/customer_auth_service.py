@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from bson import ObjectId
 from fastapi import HTTPException, status
@@ -28,7 +28,7 @@ def profile_public(profile: dict) -> dict:
 
 async def register_customer(payload) -> dict:
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     normalized_email = normalize_optional_email(payload.email)
     normalized_phone = ""
@@ -114,7 +114,7 @@ async def update_customer_profile(user_id: str, payload) -> dict:
         "defaultAddress": address,
         "savedAddresses": addresses,
         "preferences": payload.preferences,
-        "updatedAt": datetime.now(timezone.utc),
+        "updatedAt": datetime.now(UTC),
     }
     if payload.phone is not None:
         update["phone"] = normalize_optional_pk_phone(payload.phone) if payload.phone else ""

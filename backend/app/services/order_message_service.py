@@ -32,9 +32,8 @@ already behaves:
 from __future__ import annotations
 
 import asyncio
-
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from bson import ObjectId
@@ -82,7 +81,7 @@ PAID_STATUSES = frozenset({"paid"})
 
 
 def default_message_settings(tenant_id: ObjectId) -> dict[str, Any]:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     return {
         "tenantId": tenant_id,
         "emailEnabled": True,
@@ -115,7 +114,7 @@ async def get_message_settings(tenant_id: ObjectId) -> dict[str, Any]:
 
 async def update_message_settings(tenant_id: ObjectId, payload) -> dict[str, Any]:
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     update = {
         "emailEnabled": bool(payload.emailEnabled),
         "whatsappEnabled": bool(payload.whatsappEnabled),
@@ -159,8 +158,9 @@ async def whatsapp_is_reachable(tenant_id: ObjectId) -> tuple[bool, str]:
     """
     db = get_database()
     integration = await db.whatsapp_integrations.find_one({"tenantId": tenant_id})
-    from app.core.module_guard import ensure_tenant_module_enabled
     from fastapi import HTTPException
+
+    from app.core.module_guard import ensure_tenant_module_enabled
 
     try:
         await ensure_tenant_module_enabled(tenant_id, "whatsapp_agent")
@@ -314,7 +314,7 @@ async def _claim_delivery(transaction: dict[str, Any], event: str, channel: str,
     flight, which is exactly the failure this is meant to prevent.
     """
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     try:
         await db[DELIVERY_COLLECTION].insert_one(
             {
@@ -338,7 +338,7 @@ async def _finish_delivery(transaction: dict[str, Any], event: str, channel: str
     db = get_database()
     await db[DELIVERY_COLLECTION].update_one(
         {"transactionId": transaction["_id"], "event": event, "channel": channel},
-        {"$set": {"status": status_value, "detail": detail[:300], "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"status": status_value, "detail": detail[:300], "updatedAt": datetime.now(UTC)}},
     )
 
 

@@ -8,7 +8,6 @@ customer who is offered a payment method their account cannot complete.
 import unittest
 from unittest.mock import patch
 
-from bson import ObjectId
 from fastapi import HTTPException
 
 from app.core.config import GATEWAY_MODES, MOCK_GATEWAY_MODES, Settings
@@ -523,8 +522,6 @@ class StripeWebhookClaimTests(unittest.TestCase):
     def test_the_claim_does_not_upsert_past_the_unique_index(self):
         import inspect
 
-        from app.services import payment_service
-
         from app.services import stripe_checkout_service
         source = inspect.getsource(stripe_checkout_service.process_webhook)
         self.assertNotIn("upsert=True", source)
@@ -569,16 +566,17 @@ class StripeSettlementProtectionsTests(unittest.TestCase):
         from app.services.stripe_checkout_service import minor_units
         self.assertEqual(minor_units("12.345"), 1235)
         for value in (0, -1, "NaN", "Infinity"):
-            with self.assertRaises(Exception):
+            with self.assertRaises(HTTPException):
                 minor_units(value)
 
     def test_external_return_urls_are_rejected(self):
         from app.services.stripe_checkout_service import return_url
-        with self.assertRaises(Exception):
+        with self.assertRaises(HTTPException):
             return_url("/customer/orders/test", "https://attacker.example/checkout")
 
     def test_both_stripe_creation_sites_reuse_one_lifecycle(self):
         import inspect
+
         from app.services import payment_service
         for name in ("create_customer_stripe_checkout_session", "create_public_stripe_checkout_session"):
             self.assertIn("create_checkout", inspect.getsource(getattr(payment_service, name)))

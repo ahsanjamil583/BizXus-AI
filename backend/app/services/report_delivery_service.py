@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from bson import ObjectId
@@ -68,11 +68,11 @@ async def get_report_delivery_settings(tenant_id: str, user: dict) -> dict:
 async def update_report_delivery_settings(tenant_id: str, payload: ReportDeliverySettingsRequest, user: dict) -> dict:
     db = get_database()
     tenant_oid, tenant = await _get_delivery_access(tenant_id, user)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     try:
         ZoneInfo(payload.timezone.strip() or "Asia/Karachi")
     except (ZoneInfoNotFoundError, ValueError):
-        raise HTTPException(status_code=422, detail="Invalid report timezone.")
+        raise HTTPException(status_code=422, detail="Invalid report timezone.") from None
     update_doc = {
         "tenantId": tenant_oid,
         "enabled": payload.enabled,
@@ -223,12 +223,12 @@ async def deliver_daily_summary(tenant_id: str, payload: ReportDeliveryRequest, 
         {"tenantId": tenant_oid},
         {
             "$set": {
-                "lastDeliveredAt": datetime.now(timezone.utc),
+                "lastDeliveredAt": datetime.now(UTC),
                 "lastDeliveryStatus": status_value,
                 "lastSummaryDate": summary.get("summaryDate"),
-                "updatedAt": datetime.now(timezone.utc),
+                "updatedAt": datetime.now(UTC),
             },
-            "$setOnInsert": {"tenantId": tenant_oid, "createdAt": datetime.now(timezone.utc)},
+            "$setOnInsert": {"tenantId": tenant_oid, "createdAt": datetime.now(UTC)},
         },
         upsert=True,
     )
@@ -251,7 +251,7 @@ def _normalize_channel(channel: str) -> str:
 
 async def _store_skipped_delivery(tenant_oid: ObjectId, summary: dict, channel: str, reason: str) -> dict:
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     log = {
         "tenantId": tenant_oid,
         "summaryDate": summary.get("summaryDate"),
@@ -270,7 +270,7 @@ async def _store_skipped_delivery(tenant_oid: ObjectId, summary: dict, channel: 
 
 async def _deliver_channel(*, tenant_oid: ObjectId, tenant: dict, summary: dict, settings_doc: dict, channel: str, dry_run: bool) -> dict:
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     message_text = build_daily_report_message(summary, tenant, settings_doc, channel=channel)
     recipient = normalize_phone(settings_doc.get("whatsappRecipient") if channel == "whatsapp" else settings_doc.get("smsRecipient"))
     if not recipient:
@@ -340,7 +340,7 @@ async def _deliver_channel(*, tenant_oid: ObjectId, tenant: dict, summary: dict,
 
 async def _store_failed_delivery(tenant_oid: ObjectId, summary: dict, channel: str, message_text: str, error: str) -> dict:
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     log = {
         "tenantId": tenant_oid,
         "summaryDate": summary.get("summaryDate"),
@@ -385,7 +385,7 @@ async def run_scheduled_report_delivery(tenant_id: str, payload: ScheduledReport
     run_key = f"{tenant_oid}:{date_key}"
     if not payload.dryRun:
         try:
-            await db.report_delivery_runs.insert_one({"_id": run_key, "tenantId": tenant_oid, "summaryDate": date_key, "status": "sending", "createdAt": datetime.now(timezone.utc)})
+            await db.report_delivery_runs.insert_one({"_id": run_key, "tenantId": tenant_oid, "summaryDate": date_key, "status": "sending", "createdAt": datetime.now(UTC)})
         except DuplicateKeyError:
             return {"deliveryStatus": "already_processed", "reason": "This day's automatic report was already attempted. Check delivery logs before retrying manually.", "logs": []}
     try:
@@ -395,5 +395,5 @@ async def run_scheduled_report_delivery(tenant_id: str, payload: ScheduledReport
             await db.report_delivery_runs.update_one({"_id": run_key}, {"$set": {"status": "failed"}})
         raise
     if not payload.dryRun:
-        await db.report_delivery_runs.update_one({"_id": run_key}, {"$set": {"status": result["deliveryStatus"], "finishedAt": datetime.now(timezone.utc)}})
+        await db.report_delivery_runs.update_one({"_id": run_key}, {"$set": {"status": result["deliveryStatus"], "finishedAt": datetime.now(UTC)}})
     return result

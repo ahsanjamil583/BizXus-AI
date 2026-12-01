@@ -3,7 +3,13 @@ from fastapi import APIRouter, Depends, Query
 from app.core.responses import success_response
 from app.core.security import get_current_business_user
 from app.schemas.custom_field_schema import CustomFieldCreateRequest, CustomFieldUpdateRequest, CustomValuesValidationRequest
-from app.services.custom_field_service import create_custom_field, delete_custom_field, list_custom_fields, update_custom_field, validate_custom_values
+from app.services.custom_field_service import (
+    create_custom_field,
+    delete_custom_field,
+    list_custom_fields,
+    update_custom_field,
+    validate_custom_values,
+)
 
 router = APIRouter(prefix="/tenants/{tenantId}/custom-fields", tags=["custom-fields"])
 

@@ -7,8 +7,8 @@ none of them may be reached by the customer-facing order routes.
 """
 
 from pydantic import BaseModel, Field
-from app.services.smart_order_service import MAX_LINE_QUANTITY  # one definition of the per-line cap
 
+from app.services.smart_order_service import MAX_LINE_QUANTITY  # one definition of the per-line cap
 
 # ------------------------------------------------------------- owner: cashiers --
 

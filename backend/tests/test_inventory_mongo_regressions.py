@@ -2,16 +2,16 @@
 import asyncio
 import os
 import unittest
-from datetime import datetime, timezone
-from uuid import uuid4
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 from bson import ObjectId
 from fastapi import HTTPException
 from motor.motor_asyncio import AsyncIOMotorClient
 
 from app.core.config import settings
-from app.services.inventory_service import reserve_transaction_stock, deduct_transaction_stock, restore_transaction_stock
+from app.services.inventory_service import deduct_transaction_stock, reserve_transaction_stock, restore_transaction_stock
 
 
 @unittest.skipUnless(os.environ.get("RUN_MONGO_TESTS") == "1", "Set RUN_MONGO_TESTS=1 for isolated Mongo regression tests")
@@ -91,7 +91,7 @@ class InventoryMongoTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_daily_revenue_excludes_other_days_and_rejected_orders(self):
         from app.services.reporting_service import generate_daily_summary
-        for created, amount, status in ((datetime(2026, 9, 10, 18, tzinfo=timezone.utc), 1000, "completed"), (datetime(2026, 9, 10, 20, tzinfo=timezone.utc), 200, "completed"), (datetime(2026, 9, 11, 10, tzinfo=timezone.utc), 500, "rejected")):
+        for created, amount, status in ((datetime(2026, 9, 10, 18, tzinfo=UTC), 1000, "completed"), (datetime(2026, 9, 10, 20, tzinfo=UTC), 200, "completed"), (datetime(2026, 9, 11, 10, tzinfo=UTC), 500, "rejected")):
             await self.db.transactions.insert_one({"tenantId": self.tenant, "transactionType": "order", "createdAt": created, "status": status, "pricing": {"total": amount}, "items": [{"itemId": ObjectId(), "name": "Test", "quantity": 1, "subtotal": amount}]})
         with patch("app.services.reporting_service.get_database", return_value=self.db), patch("app.services.reporting_service._get_reporting_access", AsyncMock(return_value=(str(self.tenant), {"_id": self.tenant, "name": "Test"}))), patch("app.services.reporting_service.get_analytics_summary", AsyncMock(return_value={"revenue": {"grossRevenue": 99999}})), patch("app.services.reporting_service.sync_low_stock_notifications", AsyncMock()), patch("app.services.reporting_service.create_business_notification", AsyncMock()):
             report = await generate_daily_summary(str(self.tenant), {}, "2026-09-11")
@@ -100,8 +100,8 @@ class InventoryMongoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["topItems"][0]["revenue"], 200)
 
     async def test_scheduled_report_is_claimed_once_across_workers(self):
-        from app.services.report_delivery_service import run_scheduled_report_delivery
         from app.schemas.report_delivery_schema import ScheduledReportRunRequest
+        from app.services.report_delivery_service import run_scheduled_report_delivery
         await self.db.report_delivery_settings.insert_one({"tenantId": self.tenant, "enabled": True, "whatsappEnabled": True, "timezone": "Asia/Karachi"})
         with patch("app.services.report_delivery_service.get_database", return_value=self.db), patch("app.services.report_delivery_service._get_delivery_access", AsyncMock(return_value=(self.tenant, {}))), patch("app.services.report_delivery_service.deliver_daily_summary", AsyncMock(return_value={"deliveryStatus": "queued"})) as sender:
             payload = ScheduledReportRunRequest(summaryDate="2026-09-11", dryRun=False)
@@ -121,9 +121,9 @@ class InventoryMongoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sender.await_args.args[2]["_id"], owner["_id"])
 
     async def test_outbound_claim_is_atomic_and_ack_updates_report(self):
-        from app.services.whatsapp_outbound_service import claim_outbound_message, acknowledge_outbound_message
+        from app.services.whatsapp_outbound_service import acknowledge_outbound_message, claim_outbound_message
         message_id = ObjectId()
-        await self.db.whatsapp_message_logs.insert_one({"_id": message_id, "tenantId": self.tenant, "provider": "baileys", "direction": "outbound", "deliveryStatus": "queued", "toPhone": "+923001234567", "messageText": "Test", "createdAt": datetime.now(timezone.utc)})
+        await self.db.whatsapp_message_logs.insert_one({"_id": message_id, "tenantId": self.tenant, "provider": "baileys", "direction": "outbound", "deliveryStatus": "queued", "toPhone": "+923001234567", "messageText": "Test", "createdAt": datetime.now(UTC)})
         await self.db.report_delivery_logs.insert_one({"tenantId": self.tenant, "providerLogId": str(message_id), "deliveryStatus": "queued"})
         with patch("app.services.whatsapp_outbound_service._authorize", AsyncMock(return_value=(self.db, self.tenant))):
             results = await asyncio.gather(*(claim_outbound_message(str(self.tenant), "test") for _ in range(2)))

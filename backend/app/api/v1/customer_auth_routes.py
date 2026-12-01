@@ -16,9 +16,9 @@ from app.services.auth_service import (
     change_password,
     login_user,
     refresh_auth_token,
-    revoke_user_sessions,
     reset_password_with_email_otp,
     reset_password_with_phone_otp,
+    revoke_user_sessions,
     user_public,
 )
 from app.services.customer_auth_service import get_customer_profile, register_customer, update_customer_profile

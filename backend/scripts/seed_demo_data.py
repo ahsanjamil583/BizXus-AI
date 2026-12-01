@@ -11,9 +11,9 @@ conversation samples, payment/report settings, and a sample order.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
 import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -22,7 +22,6 @@ if str(ROOT) not in sys.path:
 from bson import ObjectId
 
 from app.core.security import hash_password
-from app.core.slug import slugify
 from app.db.mongodb import close_mongo_connection, connect_to_mongo, get_database, get_mongo_status
 from app.db.seeders.seed_business_categories import seed_business_categories
 from app.db.seeders.seed_modules import seed_modules
@@ -39,7 +38,7 @@ DEMO_WHATSAPP_VERIFY_TOKEN = "bizxus-demo-whatsapp-token"
 
 
 def now_utc() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 async def upsert_user(email: str, full_name: str, phone: str, account_type: str, password: str, global_role: str = "user") -> ObjectId:

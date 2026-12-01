@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from bson import ObjectId
 from pymongo import ReturnDocument
@@ -9,7 +9,7 @@ from app.services.transaction_workflow_service import TRANSACTION_TYPE_PREFIXES
 
 async def generate_transaction_number(tenant_id: ObjectId, transaction_type: str, *, session=None) -> str:
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     date_key = now.strftime("%Y%m%d")
     prefix = TRANSACTION_TYPE_PREFIXES.get(transaction_type, "TRX")
     counter_id = f"tenant_transaction_seq:{tenant_id}:{transaction_type}:{date_key}"

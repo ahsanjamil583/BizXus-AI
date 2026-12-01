@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import HTTPException, status
 
@@ -7,6 +7,7 @@ from app.core.object_ids import parse_object_id, serialize_document
 from app.core.permissions import get_owned_tenant_or_403
 from app.db.mongodb import get_database
 from app.services.tenant_service import audit_log
+
 
 async def list_modules() -> list[dict]:
     return [serialize_document(module_view(module)) for module in await active_business_modules()]
@@ -40,7 +41,7 @@ def _resolve_dependency_chain(module_code: str, module_map: dict[str, dict]) -> 
 
 async def create_module(payload) -> dict:
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     if await db.modules.find_one({"code": payload.code}):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Module code already exists.")
     module = payload.model_dump()
@@ -95,7 +96,7 @@ async def enable_tenant_module(tenant_id: str, module_code: str, user: dict) -> 
             {"tenantId": tenant_oid, "moduleCode": dependency_code, "status": "enabled"}, {"_id": 1},
         ):
             raise HTTPException(409, f"Enable {module_map[dependency_code]['name']} explicitly before enabling this feature.")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for code in codes_to_enable:
         await db.tenant_modules.update_one(
             {"tenantId": tenant_oid, "moduleCode": code},
@@ -142,7 +143,7 @@ async def disable_tenant_module(tenant_id: str, module_code: str, user: dict) ->
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Disable dependent modules first: {', '.join(blocking_dependents)}.",
         )
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     await db.tenant_modules.update_one(
         {"tenantId": tenant_oid, "moduleCode": module_code},
         {"$set": {"status": "disabled", "updatedAt": now}},
@@ -164,7 +165,7 @@ async def update_tenant_module_config(tenant_id: str, module_code: str, payload,
         raise HTTPException(404, "Module not found.")
     result = await db.tenant_modules.update_one(
         {"tenantId": tenant_oid, "moduleCode": module_code, "status": "enabled"},
-        {"$set": {"config": payload.config, "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"config": payload.config, "updatedAt": datetime.now(UTC)}},
     )
     if result.matched_count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Enabled tenant module not found.")

@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from bson import ObjectId
 from fastapi import HTTPException, status
@@ -6,6 +6,7 @@ from fastapi import HTTPException, status
 from app.core.config import settings
 from app.core.feature_access import is_business_module, provision_business_modules
 from app.db.mongodb import get_database
+
 
 async def ensure_tenant_module_enabled(tenant_id: ObjectId, module_code: str) -> None:
     db = get_database()
@@ -69,7 +70,7 @@ async def ensure_tenant_ai_budget(tenant_id: ObjectId) -> None:
         return
 
     db = get_database()
-    day_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     used_today = await db.messages.count_documents(
         {"tenantId": tenant_id, "sender": "customer", "createdAt": {"$gte": day_start}}
     )

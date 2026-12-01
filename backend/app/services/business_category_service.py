@@ -1,11 +1,11 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import HTTPException, status
 
 from app.core.object_ids import parse_object_id, serialize_document
 from app.core.slug import slugify
-from app.db.seeders.seed_business_categories import default_business_categories, seed_business_categories
 from app.db.mongodb import get_database
+from app.db.seeders.seed_business_categories import default_business_categories, seed_business_categories
 from app.services.category_config_service import hydrate_category_document
 
 
@@ -22,7 +22,7 @@ async def list_public_categories() -> list[dict]:
     if categories:
         return categories
 
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     return [
         hydrate_category_document(
             {
@@ -46,7 +46,7 @@ async def list_admin_categories() -> list[dict]:
 
 async def create_category(payload) -> dict:
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     slug = slugify(payload.slug or payload.name)
     if await db.business_categories.find_one({"slug": slug}):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Category slug already exists.")
@@ -78,7 +78,7 @@ async def update_category(category_id: str, payload) -> dict:
     if not existing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Category not found.")
 
-    update = {"updatedAt": datetime.now(timezone.utc)}
+    update = {"updatedAt": datetime.now(UTC)}
     for key in [
         "name",
         "description",
@@ -112,7 +112,7 @@ async def delete_category(category_id: str) -> dict:
     category_oid = parse_object_id(category_id, "categoryId")
     result = await db.business_categories.update_one(
         {"_id": category_oid},
-        {"$set": {"isActive": False, "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"isActive": False, "updatedAt": datetime.now(UTC)}},
     )
     if result.matched_count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Category not found.")

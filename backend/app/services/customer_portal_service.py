@@ -1,43 +1,69 @@
 import logging
+import re
 from contextlib import asynccontextmanager
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
-import re
+from datetime import UTC, datetime, timedelta
 
 from bson import ObjectId
 from fastapi import HTTPException, status
 
+# Cart line helpers live in app.core.cart_lines so the agent's basket can use them
+# without importing this service. Re-exported here because callers already import
+# them from this module.
+from app.core.cart_lines import (  # noqa: F401
+    build_cart_line,
+    cart_line_key,
+    cart_line_unit_price,
+    find_cart_line,
+)
 from app.core.item_views import customer_item_view
-from app.core.public_views import public_business_view, customer_order_view
 from app.core.object_ids import parse_object_id, serialize_document
-from app.db.mongodb import get_database
+from app.core.public_views import customer_order_view, public_business_view
 from app.db.atomic_checkout import atomic_checkout
+from app.db.mongodb import get_database
 from app.services.ai_chat_service import clear_customer_conversation_draft
-from app.services.category_config_service import validate_tenant_fulfillment
 from app.services.business_notification_service import create_business_notification
+from app.services.category_config_service import validate_tenant_fulfillment
 from app.services.custom_field_service import (
     list_customer_transaction_fields,
     list_public_item_fields,
     validate_custom_values_for_tenant_oid,
 )
-from app.services.customer_notification_service import create_customer_notification
 from app.services.customer_cart_store import (
-    active_cart_scope, add_line, cart_changed, cart_snapshot_query, cart_version, consume_cart, mutate_cart_items, write_cart_items,
+    active_cart_scope,
+    add_line,
+    cart_changed,
+    cart_snapshot_query,
+    cart_version,
+    consume_cart,
+    mutate_cart_items,
+    write_cart_items,
+)
+from app.services.customer_notification_service import create_customer_notification
+from app.services.customer_portal_common_service import (
+    MARKETPLACE_ITEM_QUERY,
+    MARKETPLACE_TENANT_QUERY,
+    get_customer_profile_and_user,
+    get_marketplace_item_or_404,
+    get_marketplace_tenant_or_404,
 )
 from app.services.customer_service import ensure_customer_record_for_tenant, sync_customer_stats_for_transaction
 from app.services.inventory_service import reserve_transaction_stock
-from app.services.customer_portal_common_service import (
-    MARKETPLACE_ITEM_QUERY, MARKETPLACE_TENANT_QUERY, get_customer_profile_and_user, get_marketplace_item_or_404, get_marketplace_tenant_or_404,
-)
 from app.services.localization_service import normalize_optional_pk_phone_or_blank
 from app.services.order_message_service import notify_order_placed
 from app.services.order_validation_service import normalize_fulfillment, normalize_notes
-from app.services.payment_service import get_customer_payment_options_for_tenant, normalize_customer_payment_preference
-from app.services.payment_service import list_customer_payment_records_for_transaction, summarize_payment_records_for_transaction
-from app.services.smart_order_service import claim_order_submission, MAX_LINE_QUANTITY, resolve_requested_order_items
-from app.services.shopping_context_service import (
-    unlocked_shopping_conversation, shopping_conversation_lock, save_shopping_context,
+from app.services.payment_service import (
+    get_customer_payment_options_for_tenant,
+    list_customer_payment_records_for_transaction,
+    normalize_customer_payment_preference,
+    summarize_payment_records_for_transaction,
 )
+from app.services.shopping_context_service import (
+    save_shopping_context,
+    shopping_conversation_lock,
+    unlocked_shopping_conversation,
+)
+from app.services.smart_order_service import MAX_LINE_QUANTITY, claim_order_submission, resolve_requested_order_items
 from app.services.transaction_number_service import generate_transaction_number
 from app.services.transaction_workflow_service import (
     get_initial_payment_status,
@@ -345,17 +371,6 @@ async def _resolve_item_for_customer(tenant_oid: ObjectId, item_id: str) -> dict
     return await get_marketplace_item_or_404(tenant_oid, item_id)
 
 
-# Cart line helpers live in app.core.cart_lines so the agent's basket can use them
-# without importing this service. Re-exported here because callers already import
-# them from this module.
-from app.core.cart_lines import (  # noqa: F401
-    build_cart_line,
-    cart_line_key,
-    cart_line_unit_price,
-    find_cart_line,
-)
-
-
 async def get_customer_cart(current_user: dict) -> list[dict]:
     db = get_database()
     _, user_id = await _get_customer_profile_and_user(current_user)
@@ -463,7 +478,7 @@ async def add_customer_favorite(payload, current_user: dict) -> list[dict]:
         address=profile.get("defaultAddress") or {},
         source_tag="customer_portal",
     )
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     await db.customer_favorites.update_one(
         {"customerUserId": ObjectId(user_id), "tenantId": tenant_oid, "itemId": item["_id"]},
         {
@@ -644,7 +659,7 @@ async def _build_transaction_from_items(
         if commercial_lines(order_items) != _expected_commercial_lines:
             raise conflict()
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     transaction_type = infer_transaction_type(normalize_transaction_type(requested_transaction_type), resolved_items)
     customer_phone = normalize_optional_pk_phone_or_blank(profile.get("phone") or current_user.get("phone", ""))
     payment_options = await get_customer_payment_options_for_tenant(tenant["_id"])
@@ -861,7 +876,7 @@ async def _claim_conversation_draft(slug: str, conversation_id, current_user: di
         "channel": "customer_portal",
         "status": "open",
         "pendingOrderDraft": {"$nin": [None, {}]},
-        **unlocked_shopping_conversation(datetime.now(timezone.utc)),
+        **unlocked_shopping_conversation(datetime.now(UTC)),
     }
     if revision is None:
         # Revisionless clients may only claim genuinely unswitched legacy drafts.
@@ -890,7 +905,7 @@ async def _claim_conversation_draft(slug: str, conversation_id, current_user: di
         query["pendingOrderDraft.cartVersion"] = version
     claimed = await db.conversations.find_one_and_update(
         query,
-        {"$set": {"pendingOrderDraft": {}, "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"pendingOrderDraft": {}, "updatedAt": datetime.now(UTC)}},
         **options,
     )
     if not claimed:
@@ -931,7 +946,7 @@ async def confirm_customer_draft_order(slug: str, payload, current_user: dict) -
             if not updated.matched_count:
                 raise cart_changed()
         else:
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             await db.carts.insert_one({**scope, "items": [], "itemsRevision": ObjectId(),
                                       "createdAt": now, "updatedAt": now}, session=session)
         await _claim_conversation_draft(slug, conversation_id, current_user, revision=revision,

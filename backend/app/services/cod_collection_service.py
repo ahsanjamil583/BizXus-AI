@@ -2,7 +2,7 @@
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from bson import ObjectId
@@ -133,7 +133,7 @@ async def collect_cod_cash(tenant_id, order_id, account, payload=None):
             amount = Decimal(str(summary["balance"])) if requested is None else requested
             if amount <= 0 or amount > Decimal(str(summary["balance"])):
                 raise HTTPException(422, "Received amount must be positive and must not exceed the outstanding balance.")
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             record = {"_id": record_id, "tenantId": tenant_oid, "transactionId": order["_id"],
                 "transactionNumber": order.get("transactionNumber", ""), "customerSnapshot": order.get("customerSnapshot", {}),
                 "recordType": "payment", "amount": float(amount), "currency": (order.get("pricing") or {}).get("currency") or "PKR",

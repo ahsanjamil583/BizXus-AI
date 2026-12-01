@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException
 
-from app.ai.agents.basket import CartBasket
 from app.ai.agents.actions import (
     NO,
     NONE,
@@ -16,17 +15,18 @@ from app.ai.agents.actions import (
     BasketAction,
     BasketPlan,
     ExecutionResult,
+    _line_label,
     checkout_readiness,
     classify_confirmation_answer,
     execute_basket_actions,
     extract_checkout_details,
     plan_basket_actions,
 )
-from app.ai.agents.actions import _line_label
-from app.ai.agents.state import AgentRunState
+from app.ai.agents.basket import CartBasket
 from app.ai.agents.shopping_references import BROWSE, ReferenceResolution, reference_search_terms, resolve_shopping_references
-from app.core.item_views import customer_stock_snapshot
+from app.ai.agents.state import AgentRunState
 from app.ai.agents.tools import (
+    OWNER_CHANNELS,
     build_agent_meta,
     build_draft_order,
     build_rag_sources,
@@ -37,7 +37,6 @@ from app.ai.agents.tools import (
     generate_agent_response,
     hydrate_tenant_category,
     normalize_message_text,
-    OWNER_CHANNELS,
     rank_matching_items,
     retrieve_sellable_items,
     retrieve_tenant_knowledge,
@@ -48,10 +47,10 @@ from app.ai.agents.tools import (
     summarize_report_tool,
     summarize_stock_tool,
 )
+from app.core.item_views import customer_stock_snapshot
 from app.services.localization_service import evaluate_localized_reply
 from app.services.phase32_utils import is_short_confirmation
 from app.services.shopping_context_service import CUSTOMER_CHAT_CHANNEL, ShoppingContext, shopping_business_view
-
 
 # How long an unanswered proposal stays answerable, and how many unrelated messages it
 # survives. Both exist because the docstring below promises "a question asked on the
@@ -100,8 +99,8 @@ def _proposal_is_live(pending: dict[str, Any]) -> bool:
         except (TypeError, ValueError):
             return False
     if made.tzinfo is None:
-        made = made.replace(tzinfo=timezone.utc)
-    age = datetime.now(timezone.utc) - made
+        made = made.replace(tzinfo=UTC)
+    age = datetime.now(UTC) - made
     # Bounded at BOTH ends. A negative age means the stored clock ran ahead of this one,
     # and treating that as "young" made the expiry unreachable.
     return -CLOCK_SKEW_ALLOWANCE <= age <= PROPOSAL_TTL
@@ -211,7 +210,7 @@ def _store_proposal(intent: str, actions, lines, *, inherit: dict[str, Any] | No
     return {
         "intent": intent,
         "actions": [action.storage_dict() for action in actions],
-        "proposedAt": inherit.get("proposedAt") or datetime.now(timezone.utc).isoformat(),
+        "proposedAt": inherit.get("proposedAt") or datetime.now(UTC).isoformat(),
         "reasksLeft": reasks,
         "cartScope": _cart_scope(lines),
     }
@@ -588,9 +587,10 @@ async def run_customer_agent(
     if shopping_context and state.safety.get("allowed", True) and not state.safety.get("needsCarefulReply"):
         # Rehydrate saved references even when the bounded catalog browse window does
         # not contain them. Only active public items in this tenant are eligible.
-        from app.services.customer_portal_common_service import MARKETPLACE_ITEM_QUERY
-        from app.db.mongodb import get_database
         from bson import ObjectId
+
+        from app.db.mongodb import get_database
+        from app.services.customer_portal_common_service import MARKETPLACE_ITEM_QUERY
         known_ids = {str(item["_id"]) for item in state.items}
         missing = [ObjectId(i) for i in {*shopping_context.recent_item_ids, *shopping_context.comparison_item_ids}
                    if i not in known_ids and ObjectId.is_valid(i)]
@@ -990,7 +990,7 @@ async def run_customer_agent(
         **({"shoppingReference": {"focusId": reference.focus_id, "comparisonIds": reference.comparison_ids,
                                   "updateContext": reference.update_context, "offerMarketplace": reference.offer_marketplace}}
            if reference is not None else {}),
-        **({"catalogReference": {"at": datetime.now(timezone.utc), "itemIds": [str(item["_id"]) for item in state.matchedItems[:8]]}}
+        **({"catalogReference": {"at": datetime.now(UTC), "itemIds": [str(item["_id"]) for item in state.matchedItems[:8]]}}
            if channel == "whatsapp" and state.matchedItems else {}),
     }
 

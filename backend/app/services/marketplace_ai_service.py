@@ -4,19 +4,26 @@ from __future__ import annotations
 import json
 import math
 import re
-from urllib.parse import urlsplit, unquote
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from app.ai.agents.tools import (
-    detect_language_mode, extract_budget_constraint, extract_requested_attributes,
-    generate_groq_response, generate_openai_response, normalize_message_text,
-    price_matches_budget, run_safety_guard, PRODUCT_FAMILY_SYNONYMS,
+    PRODUCT_FAMILY_SYNONYMS,
+    detect_language_mode,
+    extract_budget_constraint,
+    extract_requested_attributes,
+    generate_groq_response,
+    generate_openai_response,
+    normalize_message_text,
+    price_matches_budget,
+    run_safety_guard,
 )
 from app.core.item_views import customer_item_view
-from app.services.custom_field_service import is_public_item_definition
-from app.services.customer_guidance_service import SOURCE as GUIDANCE_SOURCE, guidance_catalog_query, guidance_reply
 from app.db.mongodb import get_database
 from app.services.category_config_service import tenant_fulfillment_rules
+from app.services.custom_field_service import is_public_item_definition
+from app.services.customer_guidance_service import SOURCE as GUIDANCE_SOURCE
+from app.services.customer_guidance_service import guidance_catalog_query, guidance_reply
 from app.services.customer_portal_common_service import MARKETPLACE_ITEM_QUERY, MARKETPLACE_TENANT_QUERY
 from app.services.shopping_context_service import ShoppingContext
 
@@ -75,7 +82,7 @@ FAST_FOOD_ITEMS = {
 # plus the shared food family, so it grows with those rather than as a third copy.
 _FOOD_TOKENS = (
     {word for phrase in FAST_FOOD_ITEMS for word in phrase.split()}
-    | {_canonical_token for _canonical_token in PRODUCT_FAMILY_SYNONYMS.get("food", set())}
+    | set(PRODUCT_FAMILY_SYNONYMS.get("food", set()))
     | {"food", "deal", "combo", "meal", "broast", "karahi", "biryani", "paratha", "roll"}
 )
 MEDICINE_WORD = re.compile(r"\b(?:medicines?|medicnes?|medicones?|medecines?|medcines?|medicenes?|medsin(?:e|es)?|dawa(?:i|iyan)?|dawaiyan|davai|medications?)\b(?! (?:cabinet|ball|organizer)\b)")
@@ -768,7 +775,7 @@ async def search_marketplace(plan: dict, previous: list[str]) -> dict:
     from bson import ObjectId
     public_field_keys_by_tenant = await load_public_item_custom_keys(db, list(tenants))
 
-    projection = {k:1 for k in ("tenantId","name","description","tags","itemType","price","currency","isSellable","isBookable","isStockTracked","stock","variants","categoryId","serviceDetails","images","unit","customFields")}
+    projection = dict.fromkeys(("tenantId", "name", "description", "tags", "itemType", "price", "currency", "isSellable", "isBookable", "isStockTracked", "stock", "variants", "categoryId", "serviceDetails", "images", "unit", "customFields"), 1)
     base = {**MARKETPLACE_ITEM_QUERY, "tenantId": {"$in": list(tenants)}}
     and_clauses: list[dict] = []
     fast_food = plan.get("discovery") == "fast_food"
@@ -841,7 +848,8 @@ async def search_marketplace(plan: dict, previous: list[str]) -> dict:
             for term in wanted:
                 expanded.update({term + "s", term + "es"})
             # Add synonyms only when they describe the same product concept, not every item in its family.
-            if "phone" in wanted: expanded.update({"mobile", "smartphone", "cellphone"})
+            if "phone" in wanted:
+                expanded.update({"mobile", "smartphone", "cellphone"})
             for family, aliases in PRODUCT_FAMILY_SYNONYMS.items():
                 if family in wanted:
                     expanded.update(aliases)
@@ -957,7 +965,7 @@ async def marketplace_cart_guidance(context: ShoppingContext, text: str) -> dict
     Marketplace remains read-only. A customer selects the tenant's checkout or
     uses the visible quantity/remove controls; no ambiguous cross-tenant write.
     """
-    from app.ai.agents.actions import classify_basket_intent, VIEW, CHECKOUT, REMOVE, CLEAR, UPDATE
+    from app.ai.agents.actions import CHECKOUT, CLEAR, REMOVE, UPDATE, VIEW, classify_basket_intent
     context.require("marketplace_catalog")
     intent = classify_basket_intent(text)
     normalized = normalize_message_text(text)
@@ -1372,7 +1380,7 @@ def _catalog_digest(results: dict, plan: dict, roman: bool) -> str:
                 tail.append(("Dono available: " if roman else "Available for ") + (" aur " if roman else " and ").join(fulfilment))
             hours = _overview_text(shop.get("openingHours"), 60)
             if hours:
-                tail.append((f"Timing: {hours}" if roman else f"Hours: {hours}"))
+                tail.append(f"Timing: {hours}" if roman else f"Hours: {hours}")
         else:
             intro = (f"{len(shops)} businesses se matching listings:" if roman
                      else f"Matching listings from {len(shops)} businesses:")
@@ -1651,8 +1659,8 @@ async def run_marketplace_discovery(
             # Said next to the results, before the follow-up, so the customer can correct
             # a partial reading before answering a question based on it.
             subject = ", ".join(results["matchedOn"][:3])
-            reply += ("\n\nMaine \"%s\" par search kiya. Agar aap kuch aur dhoond rahe hain to naam batayein." % subject
-                      if roman else "\n\nI searched for \"%s\". Tell me the exact name if you meant something else." % subject)
+            reply += (f"\n\nMaine \"{subject}\" par search kiya. Agar aap kuch aur dhoond rahe hain to naam batayein."
+                      if roman else f"\n\nI searched for \"{subject}\". Tell me the exact name if you meant something else.")
         if plan["mode"] == "compare":
             products = results["products"]
             if len(products) < 2:

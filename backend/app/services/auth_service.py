@@ -1,8 +1,9 @@
 import secrets
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from bson import ObjectId
 from fastapi import HTTPException, status
+from pymongo.errors import DuplicateKeyError
 
 from app.core.password_policy import is_password_acceptable, validate_password_strength
 from app.core.security import (
@@ -13,11 +14,9 @@ from app.core.security import (
     hash_password,
     verify_password,
 )
-from app.services.otp_service import mark_user_phone_verified, optional_email_to_document, verify_email_otp, verify_phone_otp
-from pymongo.errors import DuplicateKeyError
-
 from app.db.mongodb import get_database
 from app.services.localization_service import normalize_optional_email, normalize_pk_phone
+from app.services.otp_service import mark_user_phone_verified, optional_email_to_document, verify_email_otp, verify_phone_otp
 
 
 def user_public(user: dict) -> dict:
@@ -76,7 +75,7 @@ def duplicate_account_detail(existing: dict, normalized_email: str, normalized_p
 
 async def register_business_owner(payload) -> dict:
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     normalized_email = normalize_optional_email(payload.email or "")
     normalized_phone = normalize_pk_phone(payload.phone)
@@ -119,7 +118,7 @@ async def register_business_owner(payload) -> dict:
 
 async def register_business_owner_with_email_otp(payload) -> dict:
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     normalized_email = normalize_optional_email(payload.email)
     existing = await db.users.find_one({"email": normalized_email})
     if existing:
@@ -198,7 +197,7 @@ async def login_user(email: str, password: str, expected_account_type: str | set
     # A stored bcrypt hash cannot be tested against the policy, so accounts created before
     # it existed are audited here — the one moment the plaintext is available.
     must_reset = not is_password_acceptable(password, user.get("email"), user.get("phone"), user.get("fullName"))
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     await db.users.update_one(
         {"_id": user["_id"]},
         {"$set": {"lastLoginAt": now, "updatedAt": now, "mustResetPassword": must_reset}},
@@ -225,7 +224,7 @@ async def change_password(current_user: dict, current_password: str, new_passwor
         current_user.get("fullName"),
     )
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     await db.users.update_one(
         {"_id": current_user["_id"]},
         {"$set": {"passwordHash": hash_password(new_password), "mustResetPassword": False, "updatedAt": now}, "$inc": {"sessionVersion": 1}},
@@ -244,7 +243,7 @@ async def revoke_user_sessions(user_id) -> None:
     db = get_database()
     await db.users.update_one(
         {"_id": user_id},
-        {"$inc": {"sessionVersion": 1}, "$set": {"updatedAt": datetime.now(timezone.utc)}},
+        {"$inc": {"sessionVersion": 1}, "$set": {"updatedAt": datetime.now(UTC)}},
     )
 
 
@@ -277,7 +276,7 @@ async def login_user_with_phone_otp(phone: str, code: str, expected_account_type
     user["isPhoneVerified"] = True
     await db.users.update_one(
         {"_id": user["_id"]},
-        {"$set": {"lastLoginAt": datetime.now(timezone.utc), "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"lastLoginAt": datetime.now(UTC), "updatedAt": datetime.now(UTC)}},
     )
     data = auth_payload(user)
     data["otp"] = verification
@@ -306,7 +305,7 @@ async def reset_password_with_phone_otp(phone: str, code: str, new_password: str
                 "passwordHash": hash_password(new_password),
                 "isPhoneVerified": True,
                 "mustResetPassword": False,
-                "updatedAt": datetime.now(timezone.utc),
+                "updatedAt": datetime.now(UTC),
             },
             "$inc": {"sessionVersion": 1},
         },
@@ -337,9 +336,9 @@ async def reset_password_with_email_otp(email: str, code: str, new_password: str
             "$set": {
                 "passwordHash": hash_password(new_password),
                 "isEmailVerified": True,
-                "emailVerifiedAt": datetime.now(timezone.utc),
+                "emailVerifiedAt": datetime.now(UTC),
                 "mustResetPassword": False,
-                "updatedAt": datetime.now(timezone.utc),
+                "updatedAt": datetime.now(UTC),
             },
             "$inc": {"sessionVersion": 1},
         },

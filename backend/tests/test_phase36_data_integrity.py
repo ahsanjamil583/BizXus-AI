@@ -58,26 +58,18 @@ class StrictOrderSchemaTests(unittest.TestCase):
 
 class DuplicateItemTests(unittest.IsolatedAsyncioTestCase):
     async def test_duplicate_insert_becomes_a_409_with_guidance(self):
+        from app.schemas.item_schema import ItemCreateRequest
         from app.services import item_service
 
-        payload = type(
-            "Payload",
-            (),
-            {
-                "name": "Brown Leather Loafers", "sku": "", "price": 6200.0, "costPrice": 0.0,
-                "itemType": "product", "description": "", "currency": "PKR", "unit": "piece",
-                "images": [], "status": "active", "isSellable": True, "isBookable": False,
-                "isStockTracked": True, "stock": None, "tags": [],
-            },
-        )()
+        payload = ItemCreateRequest(name="Brown Leather Loafers", price=6200.0)
         db = AsyncMock()
         db.items.insert_one = AsyncMock(side_effect=DuplicateKeyError("dup"))
-        validated = {"categoryId": None, "serviceDetails": {}, "variants": [], "bundleComponents": [], "customFields": {}}
+        validated = {"categoryId": None, "serviceDetails": {}, "variants": [], "bundleComponents": []}
 
         with patch.object(item_service, "get_database", return_value=db), \
              patch.object(item_service, "_ensure_item_access", AsyncMock(return_value=ObjectId())), \
              patch.object(item_service, "_validate_item_payload", AsyncMock(return_value=validated)), \
-             patch.object(item_service, "_stock_dict", return_value={}), \
+             patch.object(item_service, "_validate_item_custom_fields", AsyncMock(return_value={})), \
              patch.object(item_service, "_image_dicts", return_value=[]), \
              patch.object(item_service, "_normalize_tags", return_value=[]):
             with self.assertRaises(HTTPException) as ctx:

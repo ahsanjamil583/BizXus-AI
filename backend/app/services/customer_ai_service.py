@@ -1,5 +1,5 @@
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import HTTPException, status
 
@@ -51,7 +51,7 @@ def _extract_quantity(message_text: str, item_name: str) -> int:
 
 async def _get_or_create_customer_conversation(tenant: dict, current_user: dict) -> dict:
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     conversation = await db.conversations.find_one(
         {
             "tenantId": tenant["_id"],
@@ -92,7 +92,7 @@ async def _save_message(conversation: dict, tenant_id, sender: str, message_text
         "confidence": confidence,
         "ragSources": [],
         "toolCalls": tool_calls or [],
-        "createdAt": datetime.now(timezone.utc),
+        "createdAt": datetime.now(UTC),
     }
     message["_id"] = (await db.messages.insert_one(message)).inserted_id
     return message
@@ -144,7 +144,7 @@ async def send_customer_chat_message(slug: str, message_text: str, current_user:
         reverse=True,
     )
     matched_items = [row[0] for row in ranked_items if row[1] > 0][:3]
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     draft_order = {}
     if matched_items:
@@ -233,7 +233,7 @@ async def clear_customer_conversation_draft(slug: str, conversation_id: str | No
     if not conversation:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found.")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     summary = "Draft order confirmed."
     if transaction:
         summary = f"Draft transaction confirmed as {transaction.get('transactionNumber', 'transaction')}."

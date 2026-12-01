@@ -1,12 +1,12 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import HTTPException
 from pymongo import ReturnDocument
 
 from app.core.module_guard import ensure_tenant_module_enabled
 from app.core.object_ids import parse_object_id
-from app.integrations.whatsapp.provider import OTP_REDACTED_TEXT
 from app.db.mongodb import get_database
+from app.integrations.whatsapp.provider import OTP_REDACTED_TEXT
 
 
 async def _authorize(tenant_id, token):
@@ -25,7 +25,7 @@ async def claim_outbound_message(tenant_id, token):
     db, tenant_oid = await _authorize(tenant_id, token)
     message = await db.whatsapp_message_logs.find_one_and_update(
         {"tenantId": tenant_oid, "provider": "baileys", "direction": "outbound", "deliveryStatus": "queued"},
-        {"$set": {"deliveryStatus": "sending", "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"deliveryStatus": "sending", "updatedAt": datetime.now(UTC)}},
         sort=[("createdAt", 1)], return_document=ReturnDocument.AFTER,
     )
     if not message:
@@ -36,7 +36,7 @@ async def claim_outbound_message(tenant_id, token):
 async def acknowledge_outbound_message(tenant_id, message_id, token, delivery_status):
     db, tenant_oid = await _authorize(tenant_id, token)
     message_oid = parse_object_id(message_id, "messageId")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     # The OTP code has now left the building, so it must not stay in the log. The row
     # is kept for support (recipient, status, timing); only the body goes.
     acknowledged = await db.whatsapp_message_logs.find_one({"_id": message_oid, "tenantId": tenant_oid})

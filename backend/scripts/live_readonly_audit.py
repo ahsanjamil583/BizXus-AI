@@ -2,7 +2,7 @@
 import json
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -99,7 +99,8 @@ if tokens.get("customer"):
         if path.endswith("/marketplace"):
             businesses=data if isinstance(data,list) else (data or {}).get("items",[])
             for b in businesses[:3]:
-                if not isinstance(b,dict) or not b.get("slug"): continue
+                if not isinstance(b,dict) or not b.get("slug"):
+                    continue
                 for suffix in ("","/items"):
                     call("customer","GET",f"/api/v1/customer/businesses/{b['slug']}"+suffix,tok)
         if path.endswith("/orders"):
@@ -108,7 +109,8 @@ if tokens.get("customer"):
                 oid=order.get("id")
                 if oid:
                     call("customer","GET",f"/api/v1/customer/orders/{oid}",tok)
-                    if business_token:call("business","GET",f"/api/v1/customer/orders/{oid}",business_token)
+                    if business_token:
+                        call("business","GET",f"/api/v1/customer/orders/{oid}",business_token)
 
 if tokens.get("admin"):
     for suffix in ("overview","reports","payments","users","tenants","modules","business-categories"):
@@ -118,10 +120,11 @@ if tokens.get("admin"):
 def clean(value):
     if isinstance(value,dict):
         return {k:('[redacted]' if any(word in k.lower() for word in ('password','secret','token','apikey','uri','recipient','email','phone')) else clean(v)) for k,v in value.items()}
-    if isinstance(value,list):return [clean(v) for v in value]
+    if isinstance(value,list):
+        return [clean(v) for v in value]
     return value
 
-result={"timestamp":datetime.now(timezone.utc).isoformat(),"baseUrl":BASE,"identity":identity,"tenants":tenant_summaries,"publicExposure":public_summaries,"readiness":clean(readiness),"requests":records}
+result={"timestamp":datetime.now(UTC).isoformat(),"baseUrl":BASE,"identity":identity,"tenants":tenant_summaries,"publicExposure":public_summaries,"readiness":clean(readiness),"requests":records}
 OUT.write_text(json.dumps(result,indent=2),encoding="utf-8")
 print('Evidence saved:',OUT,flush=True)
 client.close()

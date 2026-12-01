@@ -1,6 +1,6 @@
 import logging
-from datetime import datetime, timedelta, timezone
 import re
+from datetime import UTC, datetime, timedelta
 
 from bson import ObjectId
 from fastapi import HTTPException, status
@@ -9,8 +9,8 @@ from app.core.module_guard import ensure_tenant_module_enabled
 from app.core.object_ids import parse_object_id, serialize_document
 from app.core.permissions import get_owned_tenant_or_403
 from app.db.mongodb import get_database
-from app.services.localization_service import normalize_optional_email, normalize_optional_pk_phone, normalize_optional_pk_phone_or_blank
 from app.services.custom_field_service import validate_custom_values_for_tenant_oid
+from app.services.localization_service import normalize_optional_email, normalize_optional_pk_phone, normalize_optional_pk_phone_or_blank
 from app.services.transaction_workflow_service import is_revenue_transaction
 
 logger = logging.getLogger(__name__)
@@ -57,8 +57,8 @@ def _normalize_datetime(value):
         except ValueError:
             return None
     if getattr(value, "tzinfo", None) is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 def _derive_customer_segments(customer: dict) -> list[str]:
@@ -85,9 +85,9 @@ def _derive_customer_segments(customer: dict) -> list[str]:
 
     if last_activity:
         last_seen = _normalize_datetime(last_activity)
-        if last_seen and last_seen < datetime.now(timezone.utc) - timedelta(days=INACTIVE_DAYS):
+        if last_seen and last_seen < datetime.now(UTC) - timedelta(days=INACTIVE_DAYS):
             segments.add("inactive")
-    elif _normalize_datetime(created_at) and _normalize_datetime(created_at) < datetime.now(timezone.utc) - timedelta(days=INACTIVE_DAYS):
+    elif _normalize_datetime(created_at) and _normalize_datetime(created_at) < datetime.now(UTC) - timedelta(days=INACTIVE_DAYS):
         segments.add("inactive")
 
     return sorted(segments)
@@ -128,7 +128,7 @@ async def create_customer(tenant_id: str, payload, user: dict) -> dict:
     db = get_database()
     tenant_oid = await _ensure_customer_access(tenant_id, user)
     normalized_custom_fields = await _validate_customer_payload(tenant_oid, payload)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     customer_user_id = parse_object_id(payload.customerUserId, "customerUserId") if payload.customerUserId else None
     customer = {
@@ -245,7 +245,7 @@ async def update_customer(tenant_id: str, customer_id: str, payload, user: dict)
     if not existing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found.")
 
-    update = {"updatedAt": datetime.now(timezone.utc)}
+    update = {"updatedAt": datetime.now(UTC)}
     for key in ["type", "name", "phone", "email", "address", "status"]:
         value = getattr(payload, key)
         if value is not None:
@@ -291,7 +291,7 @@ async def delete_customer(tenant_id: str, customer_id: str, user: dict) -> dict:
     customer_oid = parse_object_id(customer_id, "customerId")
     result = await db.customers.update_one(
         {"_id": customer_oid, "tenantId": tenant_oid},
-        {"$set": {"status": "inactive", "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"status": "inactive", "updatedAt": datetime.now(UTC)}},
     )
     if result.matched_count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found.")
@@ -415,7 +415,7 @@ async def find_or_create_customer_from_transaction(
     if clauses:
         existing = await db.customers.find_one({**query, "$or": clauses})
     if existing:
-        update = {"updatedAt": datetime.now(timezone.utc)}
+        update = {"updatedAt": datetime.now(UTC)}
         merged_tags = normalize_customer_tags([*(existing.get("tags", []) or []), source_tag] if source_tag else existing.get("tags", []))
         update["tags"] = merged_tags
         if customer_user_id and not existing.get("customerUserId"):
@@ -433,7 +433,7 @@ async def find_or_create_customer_from_transaction(
         await db.customers.update_one({"_id": existing["_id"]}, {"$set": update})
         return existing["_id"]
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     customer = {
         "tenantId": tenant["_id"],
         "branchId": None,
@@ -515,7 +515,7 @@ async def sync_registered_customer_records(
 
     updated_count = 0
     for customer in matches:
-        update = {"updatedAt": datetime.now(timezone.utc)}
+        update = {"updatedAt": datetime.now(UTC)}
         is_linked_customer = customer.get("customerUserId") == customer_user_id
         update["tags"] = normalize_customer_tags([*(customer.get("tags", []) or []), source_tag] if source_tag else customer.get("tags", []))
         if not customer.get("customerUserId"):
@@ -587,7 +587,7 @@ async def sync_customer_stats_for_transaction(tenant: dict, transaction: dict) -
                 "stats.totalTransactions": total_transactions,
                 "stats.totalSpent": total_spent,
                 "stats.lastActivityAt": last_activity,
-                "updatedAt": datetime.now(timezone.utc),
+                "updatedAt": datetime.now(UTC),
             }
         },
     )

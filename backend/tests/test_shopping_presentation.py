@@ -1,11 +1,12 @@
 """Phase 5 read-only presentation and scoped catalog re-query tests."""
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
+
 from bson import ObjectId
 
 from app.services.marketplace_ai_service import business_result, product_result, public_image
 from app.services.shopping_context_service import ShoppingContext
-from app.services.shopping_presentation_service import shopping_presentation, business_chat_results
+from app.services.shopping_presentation_service import business_chat_results, shopping_presentation
 
 
 def tenant(**extra):
@@ -75,7 +76,10 @@ class PresentationTests(unittest.TestCase):
 
 class ScopedCardTests(unittest.IsolatedAsyncioTestCase):
     async def test_business_cards_requery_scope_and_preserve_comparison_order(self):
-        t = tenant(); a = item(t, name="A"); b = item(t, name="B"); other = item(tenant())
+        t = tenant()
+        a = item(t, name="A")
+        b = item(t, name="B")
+        other = item(tenant())
         context = ShoppingContext(ObjectId(), ObjectId(), 0, tenant=t)
         db = MagicMock()
         db.tenants.find_one = AsyncMock(return_value=t)
@@ -90,8 +94,10 @@ class ScopedCardTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(db.tenants.find_one.call_args.args[0]["settings.publicVisibility"])
 
     async def test_no_cards_on_missing_or_unpublished_tenant(self):
-        t = tenant(); context = ShoppingContext(ObjectId(), ObjectId(), 0, tenant=t)
-        db = MagicMock(); db.tenants.find_one = AsyncMock(return_value=None)
+        t = tenant()
+        context = ShoppingContext(ObjectId(), ObjectId(), 0, tenant=t)
+        db = MagicMock()
+        db.tenants.find_one = AsyncMock(return_value=None)
         with patch("app.services.shopping_presentation_service.get_database", return_value=db):
             self.assertIsNone(await business_chat_results(context, {}))
             self.assertIsNone(await business_chat_results(context, {"shoppingPresentation": {"showBusiness": True}}))
@@ -99,10 +105,12 @@ class ScopedCardTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stored_cards_are_hidden_after_visibility_revoked(self):
         from app.services.shopping_presentation_service import visible_result_snapshots
-        t = tenant(); i = item(t)
+        t = tenant()
+        i = item(t)
         card = product_result(i, business_result(t), {})
         history = [{"sender": "ai", "messageText": "Previous reply", "marketplaceResults": {"products": [card], "businesses": []}}]
-        db = MagicMock(); db.tenants.find.return_value.__aiter__.return_value = []
+        db = MagicMock()
+        db.tenants.find.return_value.__aiter__.return_value = []
         context = ShoppingContext(ObjectId(), ObjectId(), 0)
         with patch("app.services.shopping_presentation_service.get_database", return_value=db):
             visible = await visible_result_snapshots(context, history, "marketplaceResults")
@@ -123,7 +131,8 @@ class ScopedCardTests(unittest.IsolatedAsyncioTestCase):
         )
         card = product_result(i, business_result(t), {})
         history = [{"shoppingResults": {"products": [card], "businesses": [], "comparison": False}}]
-        db = MagicMock(); db.tenants.find.return_value.__aiter__.return_value = [t]
+        db = MagicMock()
+        db.tenants.find.return_value.__aiter__.return_value = [t]
         updated_item = {
             **i,
             "price": 500,

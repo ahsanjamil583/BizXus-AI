@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-
 import hmac
 import secrets
-from math import ceil
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from math import ceil
 
 from bson import ObjectId
 from fastapi import HTTPException, status
@@ -70,7 +69,7 @@ def mask_email(email: str) -> str:
 
 
 def hash_otp_code(phone: str, code: str, purpose: str, account_type: str) -> str:
-    message = f"{normalize_pk_phone(phone)}:{normalize_otp_code(code)}:{purpose}:{account_type}".encode("utf-8")
+    message = f"{normalize_pk_phone(phone)}:{normalize_otp_code(code)}:{purpose}:{account_type}".encode()
     return hmac.new(settings.signing_key.encode("utf-8"), message, sha256).hexdigest()
 
 
@@ -80,7 +79,7 @@ def verify_otp_hash(phone: str, code: str, purpose: str, account_type: str, expe
 
 
 def hash_email_otp_code(email: str, code: str, purpose: str, account_type: str) -> str:
-    message = f"{normalize_optional_email(email)}:{normalize_otp_code(code)}:{purpose}:{account_type}:email".encode("utf-8")
+    message = f"{normalize_optional_email(email)}:{normalize_otp_code(code)}:{purpose}:{account_type}:email".encode()
     return hmac.new(settings.signing_key.encode("utf-8"), message, sha256).hexdigest()
 
 
@@ -106,8 +105,8 @@ def as_aware_utc(value: datetime | None) -> datetime | None:
     if not value:
         return None
     if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 def _otp_message(code: str, purpose: str) -> str:
@@ -188,7 +187,7 @@ async def request_phone_otp(*, phone: str, account_type: str, purpose: str, chan
     channel = normalize_otp_channel(channel)
     await _validate_purpose_against_user(normalized_phone, account_type, purpose, for_user_id)
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     latest = await db.otp_challenges.find_one(
         {
             "phone": normalized_phone,
@@ -247,7 +246,7 @@ async def request_phone_otp(*, phone: str, account_type: str, purpose: str, chan
             if not integration or whatsapp_connection_status(integration) != "connected":
                 await db.otp_challenges.update_one(
                     {"_id": challenge["_id"]},
-                    {"$set": {"deliveryStatus": "failed", "deliveryError": "WhatsApp is not connected.", "updatedAt": datetime.now(timezone.utc)}},
+                    {"$set": {"deliveryStatus": "failed", "deliveryError": "WhatsApp is not connected.", "updatedAt": datetime.now(UTC)}},
                 )
                 raise HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
@@ -278,7 +277,7 @@ async def request_phone_otp(*, phone: str, account_type: str, purpose: str, chan
         delivery_status = "failed"
         await db.otp_challenges.update_one(
             {"_id": challenge["_id"]},
-            {"$set": {"deliveryStatus": "failed", "deliveryError": str(exc), "updatedAt": datetime.now(timezone.utc)}},
+            {"$set": {"deliveryStatus": "failed", "deliveryError": str(exc), "updatedAt": datetime.now(UTC)}},
         )
         # The provider's error text includes the configured SMS gateway URL. It is
         # already stored on the challenge as deliveryError and logged; the caller gets
@@ -290,7 +289,7 @@ async def request_phone_otp(*, phone: str, account_type: str, purpose: str, chan
 
     await db.otp_challenges.update_one(
         {"_id": challenge["_id"]},
-        {"$set": {"deliveryStatus": delivery_status, "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"deliveryStatus": delivery_status, "updatedAt": datetime.now(UTC)}},
     )
 
     data = {
@@ -324,7 +323,7 @@ async def request_email_otp(*, email: str, account_type: str, purpose: str) -> d
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Email OTP is only available for registration and password reset.")
     await _validate_email_purpose_against_user(normalized_email, account_type, purpose)
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     latest = await db.otp_challenges.find_one(
         {
             "email": normalized_email,
@@ -378,13 +377,13 @@ async def request_email_otp(*, email: str, account_type: str, purpose: str) -> d
     except HTTPException:
         await db.otp_challenges.update_one(
             {"_id": challenge["_id"]},
-            {"$set": {"deliveryStatus": "failed", "updatedAt": datetime.now(timezone.utc)}},
+            {"$set": {"deliveryStatus": "failed", "updatedAt": datetime.now(UTC)}},
         )
         raise
 
     await db.otp_challenges.update_one(
         {"_id": challenge["_id"]},
-        {"$set": {"deliveryStatus": delivery_status, "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"deliveryStatus": delivery_status, "updatedAt": datetime.now(UTC)}},
     )
 
     data = {
@@ -418,7 +417,7 @@ async def verify_phone_otp(*, phone: str, code: str, account_type: str, purpose:
     if not normalized_code:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Enter a valid OTP code.")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     challenge = await db.otp_challenges.find_one(
         {
             "phone": normalized_phone,
@@ -490,7 +489,7 @@ async def verify_email_otp(*, email: str, code: str, account_type: str, purpose:
     if len(normalized_code) != settings.otp_code_length:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Enter a {settings.otp_code_length}-digit verification code.")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     challenge = await db.otp_challenges.find_one(
         {
             "email": normalized_email,
@@ -555,7 +554,7 @@ async def mark_user_email_verified(user_id, email: str) -> None:
     normalized_user_id = ObjectId(user_id) if isinstance(user_id, str) and ObjectId.is_valid(user_id) else user_id
     await db.users.update_one(
         {"_id": normalized_user_id},
-        {"$set": {"email": normalize_optional_email(email), "isEmailVerified": True, "emailVerifiedAt": datetime.now(timezone.utc), "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"email": normalize_optional_email(email), "isEmailVerified": True, "emailVerifiedAt": datetime.now(UTC), "updatedAt": datetime.now(UTC)}},
     )
 
 
@@ -564,7 +563,7 @@ async def mark_user_phone_verified(user_id, phone: str) -> None:
     normalized_user_id = ObjectId(user_id) if isinstance(user_id, str) and ObjectId.is_valid(user_id) else user_id
     await db.users.update_one(
         {"_id": normalized_user_id},
-        {"$set": {"phone": normalize_pk_phone(phone), "isPhoneVerified": True, "phoneVerifiedAt": datetime.now(timezone.utc), "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"phone": normalize_pk_phone(phone), "isPhoneVerified": True, "phoneVerifiedAt": datetime.now(UTC), "updatedAt": datetime.now(UTC)}},
     )
 
 

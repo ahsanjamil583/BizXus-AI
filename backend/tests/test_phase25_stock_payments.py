@@ -3,16 +3,17 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from bson import ObjectId
+from fastapi import HTTPException
 
 from app.services.inventory_service import apply_transaction_inventory_transition, restore_transaction_stock
 from app.services.payment_service import (
+    _method_customer_details,
     _normalize_method,
     _normalize_record_status,
     _payment_status_from_summary,
     normalize_customer_payment_preference,
     refund_transaction_payment,
     serialize_customer_payment_options,
-    _method_customer_details,
 )
 from app.services.transaction_service import update_transaction
 
@@ -85,7 +86,7 @@ class Phase25StockPaymentsTests(unittest.IsolatedAsyncioTestCase):
 
         preference = normalize_customer_payment_preference(None, options)
         self.assertEqual(preference["method"], "cod")
-        with self.assertRaises(Exception):
+        with self.assertRaises(HTTPException):
             normalize_customer_payment_preference("jazzcash_mock", options)
 
     async def test_restore_transaction_stock_reverses_deducted_variant_inventory(self):
@@ -93,7 +94,6 @@ class Phase25StockPaymentsTests(unittest.IsolatedAsyncioTestCase):
         transaction_id = ObjectId()
         item_id = ObjectId()
         user_id = ObjectId()
-        variant_id = ObjectId()
 
         transaction = {
             "_id": transaction_id,

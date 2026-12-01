@@ -2,7 +2,7 @@
 import asyncio
 import os
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -40,7 +40,7 @@ class CodCollectionsTests(unittest.IsolatedAsyncioTestCase):
         for tenant in (self.tenant, self.other):
             await self.db.tenants.update_one({"_id": tenant["_id"]}, {"$set": {"enabledModuleCodes": tenant["enabledModuleCodes"] + ["cashier"]}})
             await self.db.tenant_modules.insert_one({"tenantId": tenant["_id"], "moduleCode": "cashier", "status": "enabled"})
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         self.cashier_id = ObjectId()
         await self.db.cashiers.insert_one({"_id": self.cashier_id, "userId": self.users["cashier"]["_id"], "tenantId": self.tid,
             "fullName": "Test Cashier", "email": self.users["cashier"]["email"], "phone": self.users["cashier"]["phone"], "isActive": True, "permissions": {"canCollectCod": True}, "createdAt": now, "updatedAt": now})
@@ -64,7 +64,7 @@ class CodCollectionsTests(unittest.IsolatedAsyncioTestCase):
         return {"Authorization": "Bearer " + security.create_access_token(self.users[role])}
 
     async def make_order(self, **changes):
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         order = {"_id": ObjectId(), "tenantId": self.tid, "transactionNumber": "COD-" + uuid4().hex[:8],
             "customerUserId": self.users["customer"]["_id"], "customerSnapshot": {"name": "Buyer", "phone": "private-phone", "address": {"line1": "private-address"}},
             "source": "website", "transactionType": "order", "status": "delivered", "paymentStatus": "unpaid",

@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.core.module_guard import ensure_tenant_module_enabled
@@ -17,7 +17,7 @@ async def get_analytics_summary(tenant_id: str, user: dict) -> dict:
     tenant = await get_owned_tenant_or_403(tenant_oid, user)
     await ensure_tenant_module_enabled(tenant_oid, "analytics")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     settings = tenant.get("settings") or {}
     try:
         zone = ZoneInfo(settings.get("timezone") or "Asia/Karachi")
@@ -251,7 +251,7 @@ async def get_analytics_summary(tenant_id: str, user: dict) -> dict:
 
 def _utc_iso(value):
     if isinstance(value, datetime):
-        return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).isoformat()
+        return (value if value.tzinfo else value.replace(tzinfo=UTC)).isoformat()
     return value
 
 

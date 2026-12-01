@@ -2,25 +2,25 @@ import asyncio
 import csv
 import io
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
-
-from app.core.private_uploads import signed_upload_url
-from app.services.upload_store import delete_stored_upload, store_upload_bytes
 
 from bson import ObjectId
 from fastapi import HTTPException, UploadFile, status
 from openpyxl import load_workbook
 
+from app.ai.agents.orchestrator_agent import run_customer_agent
 from app.core.module_guard import ensure_tenant_module_enabled
 from app.core.object_ids import parse_object_id, serialize_document
 from app.core.permissions import get_owned_tenant_or_403
+from app.core.private_uploads import signed_upload_url
 from app.db.mongodb import get_database
-from app.ai.agents.orchestrator_agent import run_customer_agent
-from app.services.knowledge_visibility import ALLOWED_AUDIENCES, OWNER_SOURCE_TYPES as VISIBILITY_OWNER_SOURCES, knowledge_visibility_status
+from app.services.knowledge_visibility import ALLOWED_AUDIENCES, knowledge_visibility_status
+from app.services.knowledge_visibility import OWNER_SOURCE_TYPES as VISIBILITY_OWNER_SOURCES
 from app.services.rag_index_service import get_tenant_rag_status, reindex_tenant_knowledge
 from app.services.rag_vector_service import delete_knowledge_document_vectors, upsert_knowledge_document_vectors
+from app.services.upload_store import delete_stored_upload, store_upload_bytes
 
 OWNER_SOURCE_TYPES = {"owner_text", "owner_upload"}
 ALLOWED_UPLOAD_EXTENSIONS = {".txt", ".md", ".csv", ".xlsx", ".xlsm", ".pdf", ".docx"}
@@ -114,7 +114,7 @@ async def _refresh_tenant_rag_summary(tenant_id: ObjectId) -> None:
         {"_id": tenant_id},
         {
             "$set": {
-                "rag.lastIndexedAt": datetime.now(timezone.utc),
+                "rag.lastIndexedAt": datetime.now(UTC),
                 "rag.knowledgeDocumentCount": total,
                 "rag.activeKnowledgeDocumentCount": active,
                 "rag.chunkCount": chunk_count,
@@ -127,7 +127,7 @@ async def _refresh_tenant_rag_summary(tenant_id: ObjectId) -> None:
 
 async def _index_and_store_vector_state(document: dict) -> dict:
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     vector_result = await upsert_knowledge_document_vectors(document)
     await db.knowledge_documents.update_one(
         {"_id": document["_id"]},
@@ -331,7 +331,7 @@ async def get_knowledge_document(tenant_id: str, document_id: str, user: dict) -
 async def create_text_knowledge_document(tenant_id: str, payload, user: dict) -> dict:
     db = get_database()
     tenant_oid, tenant = await _ensure_knowledge_access(tenant_id, user)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     document_id = ObjectId()
     content = _clean_text(payload.content)
     if not content:
@@ -395,7 +395,7 @@ async def upload_knowledge_document(
     if not extracted_text:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="No readable text found in this file.")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     document_id = ObjectId()
     stored = await _store_uploaded_file(tenant_oid, document_id, safe_name, data)
     document_title = (title or Path(safe_name).stem or "Knowledge upload").strip()[:180]
@@ -442,7 +442,7 @@ async def update_knowledge_document(tenant_id: str, document_id: str, payload, u
     if document.get("sourceType") not in OWNER_SOURCE_TYPES:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="System-generated knowledge cannot be edited here. Update the source module and reindex instead.")
 
-    update = {"updatedAt": datetime.now(timezone.utc), "updatedByUserId": user["_id"]}
+    update = {"updatedAt": datetime.now(UTC), "updatedByUserId": user["_id"]}
     should_reindex = False
     if payload.title is not None:
         update["title"] = payload.title.strip()
@@ -485,7 +485,7 @@ async def classify_knowledge_documents(tenant_id: str, payload, user: dict) -> d
     db = get_database()
     tenant_oid, tenant = await _ensure_knowledge_access(tenant_id, user)
     updated_documents = []
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     for entry in payload.classifications:
         document_oid = parse_object_id(entry.documentId, "documentId")

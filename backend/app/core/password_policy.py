@@ -55,7 +55,7 @@ def _is_simple_sequence(password: str) -> bool:
     """Catch runs like 12345678 or abcdefgh that pass a naive class count."""
     if len(password) < MIN_PASSWORD_LENGTH:
         return False
-    deltas = {ord(b) - ord(a) for a, b in zip(password, password[1:])}
+    deltas = {ord(b) - ord(a) for a, b in zip(password, password[1:], strict=False)}
     return deltas in ({1}, {-1})
 
 

@@ -1,17 +1,17 @@
 import logging
-from datetime import datetime, timedelta, timezone
-from typing import Literal
 import re
+from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from fastapi import HTTPException, status
 
-from app.core.module_guard import ensure_tenant_module_enabled, is_tenant_module_enabled
 from app.core.item_views import customer_item_view
-from app.core.public_views import public_business_view, customer_order_view
+from app.core.module_guard import ensure_tenant_module_enabled, is_tenant_module_enabled
 from app.core.object_ids import parse_object_id
+from app.core.public_views import customer_order_view, public_business_view
 from app.db.mongodb import get_database
-from app.services.category_config_service import validate_tenant_fulfillment
 from app.services.business_notification_service import create_business_notification
+from app.services.category_config_service import validate_tenant_fulfillment
 from app.services.custom_field_service import (
     list_customer_transaction_fields,
     list_public_item_fields,
@@ -179,7 +179,7 @@ async def _guard_anonymous_order_volume(db, tenant: dict, payload) -> None:
         return
     if not phone:
         return
-    since = datetime.now(timezone.utc) - timedelta(hours=ANONYMOUS_ORDER_WINDOW_HOURS)
+    since = datetime.now(UTC) - timedelta(hours=ANONYMOUS_ORDER_WINDOW_HOURS)
     open_orders = await db.transactions.count_documents(
         {
             "tenantId": tenant["_id"],
@@ -211,7 +211,7 @@ async def create_public_transaction(
         raise HTTPException(422, "Select at least one item before placing an order or choosing payment.")
     if payload.items:
         await ensure_tenant_module_enabled(tenant["_id"], "items")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     normalized_fulfillment = normalize_fulfillment(payload.fulfillment)
     validate_tenant_fulfillment(tenant, normalized_fulfillment)
     normalized_notes = normalize_notes(payload.notes)

@@ -19,15 +19,14 @@ from app.schemas.otp_schema import (
     PhonePasswordResetRequest,
 )
 from app.services.auth_service import (
-    auth_payload,
     change_password,
     login_user,
     refresh_auth_token,
-    revoke_user_sessions,
     register_business_owner,
     register_business_owner_with_email_otp,
     reset_password_with_email_otp,
     reset_password_with_phone_otp,
+    revoke_user_sessions,
     user_public,
 )
 from app.services.otp_service import mark_user_phone_verified, request_email_otp, request_phone_otp, verify_email_otp, verify_phone_otp

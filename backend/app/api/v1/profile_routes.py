@@ -1,12 +1,13 @@
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends, File, UploadFile
-from datetime import datetime, timezone
 
 from app.core.responses import success_response
 from app.core.security import get_current_business_user, get_current_customer_user
 from app.db.mongodb import get_database
-from app.schemas.profile_schema import PersonalProfileRequest, EmailChangeRequest, EmailChangeConfirmRequest
+from app.schemas.profile_schema import EmailChangeConfirmRequest, EmailChangeRequest, PersonalProfileRequest
 from app.services.auth_service import user_public
-from app.services.profile_service import update_personal_profile, request_email_change, confirm_email_change
+from app.services.profile_service import confirm_email_change, request_email_change, update_personal_profile
 from app.services.storage_service import store_profile_image
 
 router = APIRouter(tags=["profiles"])
@@ -19,7 +20,7 @@ def register_profile_routes(prefix, dependency):
 
     async def photo(file: UploadFile = File(...), user: dict = Depends(dependency)):
         stored = await store_profile_image(f"profiles/{user['_id']}", file)
-        await get_database().users.update_one({"_id": user["_id"]}, {"$set": {"profilePhoto": stored, "updatedAt": datetime.now(timezone.utc)}})
+        await get_database().users.update_one({"_id": user["_id"]}, {"$set": {"profilePhoto": stored, "updatedAt": datetime.now(UTC)}})
         return success_response("Profile photo updated.", user_public({**user, "profilePhoto": stored}))
 
     async def email_request(payload: EmailChangeRequest, user: dict = Depends(dependency)):

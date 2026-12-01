@@ -24,25 +24,26 @@ line", one place where a variant is validated.
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Protocol, runtime_checkable
+from datetime import UTC, datetime
+from typing import Any, Protocol, runtime_checkable
 
 from bson import ObjectId
 from pymongo.errors import DuplicateKeyError
 
-from app.core.config import settings
-from app.db.mongodb import get_database
-from app.db.atomic_checkout import atomic_checkout
 from app.core.cart_lines import (
     build_cart_line,
     cart_line_key,
     cart_line_unit_price,
     find_cart_line,
 )
+from app.core.config import settings
+from app.db.atomic_checkout import atomic_checkout
+from app.db.mongodb import get_database
 from app.services.customer_cart_store import active_cart_scope, cart_changed, cart_version, write_cart_items
 from app.services.localization_service import normalize_optional_pk_phone_or_blank
 
@@ -76,7 +77,7 @@ ALLOWED_FULFILLMENT_TYPES = {"none", "pickup", "delivery"}
 
 
 def empty_checkout_draft() -> dict[str, Any]:
-    return {field: "" for field in CHECKOUT_DRAFT_FIELDS}
+    return dict.fromkeys(CHECKOUT_DRAFT_FIELDS, "")
 
 
 def normalize_checkout_draft(values: dict[str, Any] | None) -> dict[str, Any]:
@@ -361,7 +362,7 @@ class CartBasket(_BaseBasket):
         async def apply(session):
             # A context switch can invalidate a proposal without touching cart items.
             # Fence the same live conversation lease and exact cart in one transaction.
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             result = await db.conversations.update_one({
                 "_id": conversation["_id"], "customerUserId": self.customerUserId,
                 "tenantId": self.tenantId, "channel": "customer_portal", "status": "open",
@@ -387,7 +388,7 @@ class CartBasket(_BaseBasket):
         for _ in range(12):
             cart = await self._cart_document()
             draft = {**normalize_checkout_draft((cart or {}).get("checkoutDraft")), **incoming}
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             if cart:
                 result = await db.carts.update_one({**self.scope, "_id": cart["_id"], "checkoutDraft": cart.get("checkoutDraft")},
                     {"$set": {"checkoutDraft": draft, "updatedAt": now}})
@@ -425,7 +426,7 @@ class DraftBasket(_BaseBasket):
 
     async def _write_lines(self, lines: list[dict[str, Any]]) -> None:
         db = get_database()
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         await db.conversations.update_one(
             {"_id": self.conversationId},
             {"$set": {"basketDraft": {"items": lines, "updatedAt": now}, "updatedAt": now}},
@@ -439,7 +440,7 @@ class DraftBasket(_BaseBasket):
 
     async def _write_checkout_draft(self, draft: dict[str, Any]) -> None:
         db = get_database()
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         await db.conversations.update_one(
             {"_id": self.conversationId},
             {"$set": {"checkoutDraft": draft, "updatedAt": now}},

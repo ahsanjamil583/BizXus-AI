@@ -1,8 +1,7 @@
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from bson import ObjectId
-
 from fastapi import HTTPException
 
 from app.services.otp_service import (
@@ -33,8 +32,8 @@ class Phase29PhoneOtpTests(unittest.TestCase):
     def test_naive_mongo_datetime_is_normalized_to_utc(self):
         naive = datetime(2026, 7, 2, 12, 0, 0)
         normalized = as_aware_utc(naive)
-        self.assertEqual(normalized.tzinfo, timezone.utc)
-        self.assertLess(normalized, datetime(2026, 7, 2, 12, 1, 0, tzinfo=timezone.utc))
+        self.assertEqual(normalized.tzinfo, UTC)
+        self.assertLess(normalized, datetime(2026, 7, 2, 12, 1, 0, tzinfo=UTC))
 
     def test_invalid_account_type_and_purpose_are_rejected(self):
         with self.assertRaises(HTTPException):
@@ -43,7 +42,7 @@ class Phase29PhoneOtpTests(unittest.TestCase):
             normalize_otp_purpose("magic")
 
     def test_failed_attempt_update_locks_on_final_attempt(self):
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         update, remaining, locked = build_failed_attempt_update({"attempts": 4, "maxAttempts": 5}, now)
         self.assertEqual(update["attempts"], 5)
         self.assertEqual(update["status"], "locked")
@@ -51,7 +50,7 @@ class Phase29PhoneOtpTests(unittest.TestCase):
         self.assertTrue(locked)
 
     def test_failed_attempt_update_keeps_pending_before_limit(self):
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         update, remaining, locked = build_failed_attempt_update({"attempts": 1, "maxAttempts": 5}, now)
         self.assertEqual(update["attempts"], 2)
         self.assertNotIn("status", update)

@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException, status
@@ -15,7 +15,7 @@ def _parse_summary_date(value: str | None, timezone_name: str = "Asia/Karachi") 
     try:
         zone = ZoneInfo(timezone_name)
     except (ZoneInfoNotFoundError, ValueError):
-        raise HTTPException(status_code=422, detail="Invalid business timezone.")
+        raise HTTPException(status_code=422, detail="Invalid business timezone.") from None
     if not value:
         return datetime.now(zone)
     try:
@@ -127,11 +127,11 @@ async def generate_daily_summary(tenant_id: str, user: dict, summary_date: str |
         "topItems": daily_top_items,
         "recentTransactions": daily_recent,
         "lowStockItems": analytics.get("lowStockItems", [])[:5],
-        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "generatedAt": datetime.now(UTC).isoformat(),
     }
     summary["hookPreview"] = _build_hook_preview(summary, tenant)
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     await db.report_snapshots.update_one(
         {"tenantId": tenant_oid, "reportType": "daily_summary", "summaryDate": summary["summaryDate"]},
         {

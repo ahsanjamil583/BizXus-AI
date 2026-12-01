@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from app.core.config import settings
 from app.core.security import hash_password
@@ -31,7 +31,7 @@ async def seed_default_admin() -> None:
     # only the old configured email would recreate that account (or hit its phone's
     # unique index) on the next restart. Never reseed while any admin already exists.
     existing = await db.users.find_one({"$or": [{"email": email}, {"globalRole": "platform_admin"}]})
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     if existing:
         logger.info("Default admin account already exists; leaving credentials, role and status unchanged.")

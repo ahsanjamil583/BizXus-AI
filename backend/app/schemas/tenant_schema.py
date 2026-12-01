@@ -1,4 +1,5 @@
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+
 from app.schemas.profile_schema import StrictRequest
 
 

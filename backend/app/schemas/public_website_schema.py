@@ -1,4 +1,5 @@
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, TypeAdapter, field_validator
+
 from app.services.smart_order_service import MAX_LINE_QUANTITY  # one definition of the per-line cap
 
 _OPTIONAL_EMAIL_ADAPTER = TypeAdapter(EmailStr)

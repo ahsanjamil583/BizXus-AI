@@ -22,7 +22,7 @@ matters how badly the classifier misreads them.
 import asyncio
 import dataclasses
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 from bson import ObjectId
@@ -30,7 +30,6 @@ from bson import ObjectId
 from app.ai.agents.actions import checkout_readiness, extract_checkout_details
 from app.ai.agents.basket import BasketLine
 from app.ai.agents.orchestrator_agent import (
-    MAX_REASKS,
     PROPOSAL_TTL,
     _basket_reply,
     _run_basket_step,
@@ -304,7 +303,7 @@ class AnAnswerResolvesTheProposalTests(unittest.TestCase):
         # replay branch is reached and the "nor writes" half of this test is free - which
         # it was: deleting every per-action guard left it passing.
         live = {
-            "proposedAt": datetime.now(timezone.utc).isoformat(),
+            "proposedAt": datetime.now(UTC).isoformat(),
             "reasksLeft": 2,
             "cartScope": [],
         }
@@ -406,7 +405,7 @@ class AProposalHasAScopeAndALifetimeTests(unittest.TestCase):
         stale = {
             **pending,
             "proposedAt": (
-                datetime.now(timezone.utc) - PROPOSAL_TTL - timedelta(minutes=1)
+                datetime.now(UTC) - PROPOSAL_TTL - timedelta(minutes=1)
             ).isoformat(),
         }
         basket = RecordingBasket(two_lines())
@@ -578,7 +577,7 @@ class WhatTheSecondReviewBrokeTests(unittest.TestCase):
         _s, _p, _r, pending = step(RecordingBasket(two_lines()), "clear my cart")
         future = {
             **pending,
-            "proposedAt": (datetime.now(timezone.utc) + timedelta(days=3)).isoformat(),
+            "proposedAt": (datetime.now(UTC) + timedelta(days=3)).isoformat(),
         }
         basket = RecordingBasket(two_lines())
         step(basket, "yes", pending=future)
@@ -590,7 +589,7 @@ class WhatTheSecondReviewBrokeTests(unittest.TestCase):
         _s, _p, _r, pending = step(RecordingBasket(two_lines()), "clear my cart")
         expired = {
             **pending,
-            "proposedAt": (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(),
+            "proposedAt": (datetime.now(UTC) - timedelta(hours=2)).isoformat(),
         }
         basket = RecordingBasket(two_lines())
         _s, plan, _r, _n = step(basket, "yes", pending=expired)
@@ -621,7 +620,7 @@ class WhatTheThirdReviewBrokeTests(unittest.TestCase):
         return {
             "intent": "remove_from_cart",
             "actions": actions,
-            "proposedAt": datetime.now(timezone.utc).isoformat(),
+            "proposedAt": datetime.now(UTC).isoformat(),
             "reasksLeft": 2,
             "cartScope": sorted(f"{r.lineId}:{r.itemId}:{r.quantity}" for r in lines),
         }

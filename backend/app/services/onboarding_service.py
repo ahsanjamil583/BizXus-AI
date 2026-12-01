@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import Any
+from datetime import UTC, datetime
 
 from bson import ObjectId
 from fastapi import HTTPException, status
@@ -11,6 +10,7 @@ from app.core.permissions import get_owned_tenant_or_403
 from app.db.mongodb import get_database
 from app.services.module_service import list_tenant_modules
 from app.services.tenant_service import build_business_formation_criteria, publish_tenant
+
 
 def _check(code: str, title: str, completed: bool, description: str, actionLabel: str = "", route: str = "", required: bool = True, meta: dict | None = None) -> dict:
     return {
@@ -230,9 +230,9 @@ async def finalize_launch(tenant_id: str, payload, user: dict) -> dict:
         {"_id": tenant_oid},
         {
             "$set": {
-                "settings.onboarding.phase28.finalizedAt": datetime.now(timezone.utc).isoformat(),
+                "settings.onboarding.phase28.finalizedAt": datetime.now(UTC).isoformat(),
                 "settings.onboarding.phase28.finalizeStatus": (published_tenant.get("websiteStatus", "pending_review") if not publish_error and payload.publishWebsite else "saved_with_warnings"),
-                "updatedAt": datetime.now(timezone.utc),
+                "updatedAt": datetime.now(UTC),
             }
         },
     )

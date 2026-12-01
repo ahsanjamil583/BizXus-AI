@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from app.db.mongodb import get_database, get_mongo_status
 
@@ -518,7 +518,7 @@ async def seed_business_categories() -> None:
         return
 
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for category in default_business_categories():
         await db.business_categories.update_one(
             {"slug": category["slug"]},

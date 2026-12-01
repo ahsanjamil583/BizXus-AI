@@ -1,6 +1,6 @@
 """Explicit response contracts for public businesses and customer orders."""
-from app.core.object_ids import serialize_document
 from app.core.item_views import customer_stock_snapshot
+from app.core.object_ids import serialize_document
 
 
 def public_business_view(tenant: dict | None) -> dict:

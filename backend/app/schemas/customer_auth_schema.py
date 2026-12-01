@@ -1,8 +1,7 @@
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
-from app.schemas.profile_schema import DeliveryAddress
-
 from app.core.password_policy import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
+from app.schemas.profile_schema import DeliveryAddress
 
 
 class CustomerRegisterRequest(BaseModel):

@@ -1,11 +1,10 @@
 """Regression tests for Correction Phase 3: Payment, Inventory & Guest Checkout (BXA-08, BXA-13, BXA-14, BXA-15)."""
 
 import asyncio
-import json
 import os
 import unittest
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
@@ -21,7 +20,7 @@ from app.db.indexes import create_indexes
 from app.integrations.payments.provider_base import PaymentContext, PaymentProviderError
 from app.integrations.payments.providers import StripeProvider, stripe_minor_units
 from app.schemas.public_website_schema import PublicOrderRequest
-from app.services import inventory_service, payment_service, stripe_checkout_service
+from app.services import payment_service, stripe_checkout_service
 from tests.local_mongo import local_test_mongo_uri
 from tests.preview_fixtures import seed_preview_records
 

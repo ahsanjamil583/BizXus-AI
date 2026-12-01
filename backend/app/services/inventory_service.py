@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from bson import ObjectId
@@ -38,7 +38,7 @@ def _get_variant_index(item: dict[str, Any], line: dict[str, Any]) -> int | None
         try:
             index = int(selected_index)
         except (TypeError, ValueError):
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid selected variant index.")
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid selected variant index.") from None
         if 0 <= index < len(variants) and variants[index].get("isActive", True):
             return index
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Selected variant is no longer available.")
@@ -86,7 +86,7 @@ async def _create_movement(
     *, session=None,
 ) -> dict[str, Any]:
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     variant = (item.get("variants") or [])[variant_index] if variant_index is not None and variant_index < len(item.get("variants", [])) else None
     movement = {
         "tenantId": tenant_id,
@@ -190,7 +190,7 @@ async def _adjust_stock(db, tenant_id, item_id, variant_index, quantity, operati
         if operation == "reserve":
             query["status"] = {"$ne": "archived"}
         result = await db.items.update_one(query, {
-            "$inc": increments, "$set": {"updatedAt": datetime.now(timezone.utc)},
+            "$inc": increments, "$set": {"updatedAt": datetime.now(UTC)},
         }, **db_options)
         if result.matched_count:
             return increments
@@ -225,7 +225,7 @@ async def _change_transaction_stock(transaction, operation, actor_user_id=None, 
     # A process crash deliberately leaves the claim for reconciliation, not replay.
     claim = await db.transactions.update_one(
         {**query, "inventoryStatus": previous_status, "inventoryOperation": {"$exists": False}},
-        {"$set": {"inventoryOperation": operation, "inventoryUpdatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"inventoryOperation": operation, "inventoryUpdatedAt": datetime.now(UTC)}},
         **db_options,
     )
     if not claim.matched_count:
@@ -271,7 +271,7 @@ async def _change_transaction_stock(transaction, operation, actor_user_id=None, 
             "not_required" if not lines else
             {"reserve": "reserved", "restore": "released", "deduct": "deducted"}[operation]
         )
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         await db.transactions.update_one(query, {
             "$set": {"inventoryStatus": next_status, "inventoryUpdatedAt": now, "updatedAt": now},
             "$unset": {"inventoryOperation": ""},
@@ -354,7 +354,7 @@ async def recover_stale_inventory_operation(
     before a crash are never released twice, while remaining items are cleanly finished.
     """
     db = get_database()
-    current_time = now or datetime.now(timezone.utc)
+    current_time = now or datetime.now(UTC)
     cutoff = current_time - timedelta(seconds=max(stale_seconds, 0))
     order = await db.transactions.find_one(
         {
@@ -423,6 +423,6 @@ async def recover_stale_inventory_operation(
     except Exception:
         await db.transactions.update_one(
             {"_id": order["_id"], "inventoryOperation": f"recovering_{op}"},
-            {"$set": {"inventoryOperation": "reconciliation_required", "inventoryUpdatedAt": datetime.now(timezone.utc)}},
+            {"$set": {"inventoryOperation": "reconciliation_required", "inventoryUpdatedAt": datetime.now(UTC)}},
         )
         raise

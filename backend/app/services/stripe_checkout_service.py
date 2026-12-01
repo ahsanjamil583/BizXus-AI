@@ -11,6 +11,7 @@ import re
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 from urllib.parse import urljoin, urlparse
 from uuid import uuid4
 
@@ -22,7 +23,7 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from app.core.config import settings
-from app.core.object_ids import parse_object_id, serialize_document
+from app.core.object_ids import parse_object_id
 from app.core.public_views import customer_order_view
 from app.db.mongodb import get_database
 from app.integrations.payments.provider_base import PaymentContext, PaymentProviderError

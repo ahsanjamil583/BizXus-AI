@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from bson import ObjectId
 
@@ -19,7 +19,7 @@ async def _upsert_knowledge_document(
     is_active: bool,
 ) -> dict:
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     chroma_document_id = f"{source_type}_{source_id}"
     await db.knowledge_documents.update_one(
         {"tenantId": tenant_id, "sourceType": source_type, "sourceId": source_id},

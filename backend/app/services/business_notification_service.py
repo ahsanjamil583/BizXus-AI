@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from bson import ObjectId
 from fastapi import HTTPException, status
@@ -76,7 +76,7 @@ async def create_business_notification(
     if not tenant:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found.")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     notification = {
         "tenantId": tenant_id,
         "type": notification_type,
@@ -246,7 +246,7 @@ async def mark_business_notification_read(tenant_id: str, notification_id: str, 
     notification_oid = parse_object_id(notification_id, "notificationId")
     await db.business_notifications.update_one(
         {"_id": notification_oid, "tenantId": tenant_oid},
-        {"$set": {"status": "read", "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"status": "read", "updatedAt": datetime.now(UTC)}},
     )
     updated = await db.business_notifications.find_one({"_id": notification_oid, "tenantId": tenant_oid})
     if not updated:
@@ -259,6 +259,6 @@ async def mark_all_business_notifications_read(tenant_id: str, user: dict) -> di
     tenant_oid, _ = await _get_tenant_with_notifications_access(tenant_id, user)
     result = await db.business_notifications.update_many(
         {"tenantId": tenant_oid, "status": "unread"},
-        {"$set": {"status": "read", "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"status": "read", "updatedAt": datetime.now(UTC)}},
     )
     return {"updatedCount": result.modified_count}

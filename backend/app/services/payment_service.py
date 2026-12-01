@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from html import escape
 from typing import Any
 from urllib.parse import urljoin
@@ -12,20 +12,20 @@ from bson import ObjectId
 from fastapi import HTTPException, status
 
 from app.core.config import settings
-from app.integrations.payments import gateways, providers
-from app.integrations.payments.provider_base import FLOW_OTP, FLOW_REDIRECT, PaymentContext, PaymentProviderError
 from app.core.module_guard import ensure_tenant_module_enabled, is_tenant_module_enabled
 from app.core.object_ids import parse_object_id, serialize_document
-from app.core.private_uploads import payment_record_view
 from app.core.permissions import get_owned_tenant_or_403
+from app.core.private_uploads import payment_record_view
 from app.db.mongodb import get_database
+from app.integrations.payments import gateways, providers
+from app.integrations.payments.provider_base import FLOW_OTP, FLOW_REDIRECT, PaymentContext, PaymentProviderError
+from app.services import payment_otp_service
 from app.services.business_notification_service import create_business_notification
-from app.services.inventory_service import restore_transaction_stock
 from app.services.customer_notification_service import create_customer_notification
+from app.services.inventory_service import restore_transaction_stock
+from app.services.localization_service import normalize_optional_pk_phone
 from app.services.storage_service import store_payment_proof_image
 from app.services.transaction_workflow_service import get_allowed_payment_statuses
-from app.services import payment_otp_service
-from app.services.localization_service import normalize_optional_pk_phone
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +70,7 @@ def _format_receipt_money(value: Any, currency: str = "PKR") -> str:
 
 def _format_receipt_date(value: Any) -> str:
     if isinstance(value, datetime):
-        return value.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        return value.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
     return escape(str(value or "-"))
 
 
@@ -80,7 +80,7 @@ def _receipt_text(value: Any, default: str = "-") -> str:
 
 
 def _default_settings(tenant_id: ObjectId, actor_user_id: ObjectId | None = None) -> dict[str, Any]:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     return {
         "tenantId": tenant_id,
         "codEnabled": True,
@@ -308,7 +308,7 @@ def normalize_customer_payment_preference(payment_method: str | None, payment_op
         "methodLabel": selected_method.get("label", _public_method_label(selected)),
         "requiresOwnerApproval": bool(selected_method.get("requiresOwnerApproval", True)),
         "instructions": payment_options.get("customerInstructions", ""),
-        "selectedAt": datetime.now(timezone.utc),
+        "selectedAt": datetime.now(UTC),
     }
 
 
@@ -543,7 +543,7 @@ def _build_payment_receipt_html(tenant: dict, transaction: dict, record: dict) -
       <div>
         <div class="eyebrow">BizXusAI Receipt</div>
         <h1>{receipt_number}</h1>
-        <div class="muted">Generated for {tenant_name} on {_format_receipt_date(datetime.now(timezone.utc))}</div>
+        <div class="muted">Generated for {tenant_name} on {_format_receipt_date(datetime.now(UTC))}</div>
       </div>
       <div class="badge">{status_label}</div>
     </section>
@@ -670,7 +670,7 @@ async def update_payment_settings(tenant_id: str, payload, user: dict) -> dict:
         "bankIban": payload.bankIban.strip(),
         "defaultMethod": default_method,
         "customerInstructions": payload.customerInstructions.strip(),
-        "updatedAt": datetime.now(timezone.utc),
+        "updatedAt": datetime.now(UTC),
         "updatedBy": user.get("_id"),
     }
     if default_method == "jazzcash_mock" and not update["jazzCashEnabled"]:
@@ -688,7 +688,7 @@ async def update_payment_settings(tenant_id: str, payload, user: dict) -> dict:
 
     await db.payment_settings.update_one(
         {"tenantId": tenant_oid},
-        {"$set": update, "$setOnInsert": {"tenantId": tenant_oid, "createdAt": datetime.now(timezone.utc), "createdBy": user.get("_id")}},
+        {"$set": update, "$setOnInsert": {"tenantId": tenant_oid, "createdAt": datetime.now(UTC), "createdBy": user.get("_id")}},
         upsert=True,
     )
     settings_doc = await db.payment_settings.find_one({"tenantId": tenant_oid})
@@ -805,7 +805,7 @@ async def write_reconciling_payment_record(
     amount = round(min(float(amount or 0) or outstanding, outstanding), 2)
     if amount <= 0:
         return None
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     record = {
         "tenantId": tenant_oid,
         "transactionId": transaction["_id"],
@@ -853,7 +853,7 @@ async def _sync_transaction_payment_status(tenant_oid: ObjectId, transaction: di
         await close_cod_records_for_transaction(db, transaction["_id"])
         summary = await _calculate_payment_summary(tenant_oid, transaction)
     payment_status = _payment_status_from_summary(transaction, summary)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     history = {
         "field": "paymentStatus",
         "from": transaction.get("paymentStatus"),
@@ -921,7 +921,7 @@ async def submit_customer_payment_proof(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Enter a payment reference or upload a proof screenshot.")
 
     proof = await store_payment_proof_image(str(tenant_oid), str(transaction["_id"]), proof_file) if proof_file else {}
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     record = {
         "tenantId": tenant_oid,
         "transactionId": transaction["_id"],
@@ -994,7 +994,7 @@ async def decide_payment_record(tenant_id: str, payment_record_id: str, payload,
         if float(record.get("amount", 0) or 0) > current_summary["balance"] + 0.01:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Payment amount cannot exceed the remaining balance.")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     verification_update = {
         **(record.get("verification") or {}),
         "requiresOwnerApproval": False,
@@ -1194,7 +1194,7 @@ async def record_transaction_payment(tenant_id: str, transaction_id: str, payloa
     if record_status in {"paid", "cod"} and payload.amount > allowance + 0.01:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Payment amount cannot exceed the remaining balance.")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     record = {
         "tenantId": tenant_oid,
         "transactionId": transaction["_id"],
@@ -1253,7 +1253,7 @@ async def refund_transaction_payment(tenant_id: str, transaction_id: str, payloa
     if payload.amount > current_summary["paid"] + 0.01:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Refund amount cannot exceed paid amount.")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     record = {
         "tenantId": tenant_oid,
         "transactionId": transaction["_id"],
@@ -1334,7 +1334,7 @@ def _verify_stripe_signature(payload: bytes, signature_header: str) -> bool:
 
     # Reject stale headers so a captured webhook cannot be replayed indefinitely.
     try:
-        age_seconds = abs(datetime.now(timezone.utc).timestamp() - int(timestamp))
+        age_seconds = abs(datetime.now(UTC).timestamp() - int(timestamp))
     except (TypeError, ValueError):
         return False
     if age_seconds > STRIPE_SIGNATURE_TOLERANCE_SECONDS:
@@ -1396,7 +1396,7 @@ async def close_cod_records_for_transaction(db, transaction_id: ObjectId, *, kee
         # "cancelled" belongs to no bucket in _calculate_payment_summary. "completed" was
         # the wrong terminal status: it is counted as PAID, so retiring the placeholder
         # that way moved the double count rather than removing it.
-        {"$set": {"status": "cancelled", "notes": "Superseded: the money arrived by another route.", "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"status": "cancelled", "notes": "Superseded: the money arrived by another route.", "updatedAt": datetime.now(UTC)}},
     )
 
 
@@ -1421,7 +1421,7 @@ async def _supersede_pending_attempts(db, transaction_id: ObjectId, provider: st
         query["_id"] = {"$ne": keep_id}
     await db.payment_records.update_many(
         query,
-        {"$set": {"status": "failed", "notes": "Superseded by a newer payment attempt.", "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"status": "failed", "notes": "Superseded by a newer payment attempt.", "updatedAt": datetime.now(UTC)}},
     )
 
 
@@ -1442,11 +1442,11 @@ async def _active_stripe_session_for_transaction(db, transaction_id: ObjectId, b
 
     created_at = record.get("createdAt")
     if isinstance(created_at, datetime):
-        age = (datetime.now(timezone.utc) - created_at.replace(tzinfo=created_at.tzinfo or timezone.utc)).total_seconds()
+        age = (datetime.now(UTC) - created_at.replace(tzinfo=created_at.tzinfo or UTC)).total_seconds()
         if age > STRIPE_SESSION_MAX_AGE_SECONDS:
             await db.payment_records.update_one(
                 {"_id": record["_id"], "status": "pending_verification"},
-                {"$set": {"status": "failed", "notes": "Stripe checkout session expired.", "updatedAt": datetime.now(timezone.utc)}},
+                {"$set": {"status": "failed", "notes": "Stripe checkout session expired.", "updatedAt": datetime.now(UTC)}},
             )
             return None
 
@@ -1455,7 +1455,7 @@ async def _active_stripe_session_for_transaction(db, transaction_id: ObjectId, b
     if balance is not None and abs(float(record.get("amount", 0) or 0) - float(balance)) > 0.009:
         await db.payment_records.update_one(
             {"_id": record["_id"], "status": "pending_verification"},
-            {"$set": {"status": "failed", "notes": "Order balance changed; a new checkout is needed.", "updatedAt": datetime.now(timezone.utc)}},
+            {"$set": {"status": "failed", "notes": "Order balance changed; a new checkout is needed.", "updatedAt": datetime.now(UTC)}},
         )
         return None
 
@@ -1604,7 +1604,7 @@ async def create_gateway_checkout(order_id: str, provider: str, current_user: di
     if balance <= 0:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="This transaction has no remaining balance.")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     customer_snapshot = transaction.get("customerSnapshot") or {}
     record = {
         "tenantId": tenant_oid,
@@ -1653,7 +1653,7 @@ async def create_gateway_checkout(order_id: str, provider: str, current_user: di
     except PaymentProviderError as exc:
         await db.payment_records.update_one(
             {"_id": record["_id"]},
-            {"$set": {"status": "failed", "notes": f"Could not start {gateway.label}: {exc}", "updatedAt": datetime.now(timezone.utc)}},
+            {"$set": {"status": "failed", "notes": f"Could not start {gateway.label}: {exc}", "updatedAt": datetime.now(UTC)}},
         )
         logger.warning("Payment provider error: %s", exc)
         raise HTTPException(
@@ -1669,7 +1669,7 @@ async def create_gateway_checkout(order_id: str, provider: str, current_user: di
 
     await db.payment_records.update_one(
         {"_id": record["_id"]},
-        {"$set": {"providerSessionId": txn_ref, "referenceNumber": txn_ref, "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"providerSessionId": txn_ref, "referenceNumber": txn_ref, "updatedAt": datetime.now(UTC)}},
     )
     updated_transaction = await _sync_transaction_payment_status(
         tenant_oid, transaction, current_user.get("_id"), f"{gateways.gateway_label(provider)} checkout started."
@@ -1746,7 +1746,7 @@ async def complete_gateway_payment(provider: str, payload: dict[str, Any]) -> di
         logger.warning("Ignoring %s callback for record %s in state %r.", provider, record["_id"], record.get("status"))
         return {"paid": False, "redirectUrl": _frontend_order_url(order_id, "failed"), "reason": "not_awaiting_payment"}
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     if not result["paid"]:
         await db.payment_records.update_one(
             {"_id": record["_id"]},
@@ -1787,7 +1787,7 @@ async def complete_gateway_payment(provider: str, payload: dict[str, Any]) -> di
                     f"{gateways.gateway_label(provider)} reported this as paid, but its callback signature does "
                     "not cover the payment outcome. Confirm the payment in your gateway dashboard before accepting it."
                 ),
-                "updatedAt": datetime.now(timezone.utc),
+                "updatedAt": datetime.now(UTC),
             }},
         )
         await create_business_notification(
@@ -1999,7 +1999,7 @@ async def start_wallet_otp_payment(order_id: str, provider_code: str, mobile_num
     # Close any earlier unfinished attempt before opening a new one, so two codes cannot
     # both be verified against the same balance.
     await _supersede_pending_attempts(db, transaction["_id"], provider.code)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     currency = (transaction.get("pricing") or {}).get("currency") or "PKR"
     record = {
         "tenantId": tenant_oid,
@@ -2048,7 +2048,7 @@ async def start_wallet_otp_payment(order_id: str, provider_code: str, mobile_num
     except PaymentProviderError as exc:
         await db.payment_records.update_one(
             {"_id": record["_id"]},
-            {"$set": {"status": "failed", "notes": str(exc), "updatedAt": datetime.now(timezone.utc)}},
+            {"$set": {"status": "failed", "notes": str(exc), "updatedAt": datetime.now(UTC)}},
         )
         logger.warning("Payment provider rejected the request: %s", exc)
         raise HTTPException(
@@ -2077,7 +2077,7 @@ async def start_wallet_otp_payment(order_id: str, provider_code: str, mobile_num
             "referenceNumber": str(record["_id"]),
             "otpChallengeId": ObjectId(challenge["challengeId"]),
             "notes": initiation.notes,
-            "updatedAt": datetime.now(timezone.utc),
+            "updatedAt": datetime.now(UTC),
         }},
     )
     record["providerSessionId"] = str(record["_id"])
@@ -2157,7 +2157,7 @@ async def verify_wallet_otp_payment(order_id: str, payment_record_id: str, code:
     if creditable <= 0:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This order has already been paid.")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     settled = await db.payment_records.update_one(
         {"_id": record["_id"], "status": "pending_verification"},
         {"$set": {
@@ -2267,6 +2267,6 @@ async def resend_wallet_otp_payment(order_id: str, payment_record_id: str, curre
     )
     await db.payment_records.update_one(
         {"_id": record["_id"]},
-        {"$set": {"otpChallengeId": ObjectId(challenge["challengeId"]), "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"otpChallengeId": ObjectId(challenge["challengeId"]), "updatedAt": datetime.now(UTC)}},
     )
     return _wallet_payment_view(record, transaction, provider, challenge)

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from app.core.config import settings
 
@@ -32,7 +32,7 @@ def checkout_url() -> str:
 
 
 def _pakistan_now() -> datetime:
-    return datetime.now(timezone.utc) + timedelta(hours=PAKISTAN_UTC_OFFSET_HOURS)
+    return datetime.now(UTC) + timedelta(hours=PAKISTAN_UTC_OFFSET_HOURS)
 
 
 def secure_hash(fields: dict[str, str], integrity_salt: str = "") -> str:

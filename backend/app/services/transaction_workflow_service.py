@@ -1,6 +1,5 @@
 from fastapi import HTTPException, status
 
-
 ALLOWED_TRANSACTION_TYPES = {"order", "quote_request", "booking_request", "inquiry"}
 ORDER_TRANSACTION_TYPES = {"order"}
 

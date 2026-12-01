@@ -1,6 +1,5 @@
 from pydantic import BaseModel, Field, field_validator
 
-
 ALLOWED_AGENT_PREVIEW_CHANNELS = {"owner_preview", "customer_portal", "website", "whatsapp"}
 
 

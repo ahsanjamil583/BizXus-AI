@@ -2,7 +2,7 @@
 import io
 import os
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -42,7 +42,7 @@ class ProfileSettingsTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.cleanup)
         self.password = "Distinct!4829Strong"
         self.users = {}
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         for role in ("owner", "other", "admin", "customer", "cashier"):
             user = {"_id": ObjectId(), "fullName": f"Test {role}", "email": f"{role}@example.com",
                     "accountType": "customer" if role == "customer" else "cashier" if role == "cashier" else "business_owner",
@@ -143,7 +143,7 @@ class ProfileSettingsTests(unittest.IsolatedAsyncioTestCase):
             result = await self.http.post(self.profile_url("owner") + "/email/confirm", headers=self.headers("owner"), json={"challengeId": challenge, "code": "000000" if code != "000000" else "111111"})
             self.assertEqual(result.status_code, 400)
         self.assertEqual((await self.http.post(self.profile_url("owner") + "/email/confirm", headers=self.headers("owner"), json={"challengeId": challenge, "code": code})).status_code, 429)
-        await self.db.users.update_one({"_id": self.users["owner"]["_id"]}, {"$set": {"pendingEmailChange.expiresAt": datetime.now(timezone.utc) - timedelta(seconds=1)}})
+        await self.db.users.update_one({"_id": self.users["owner"]["_id"]}, {"$set": {"pendingEmailChange.expiresAt": datetime.now(UTC) - timedelta(seconds=1)}})
         self.assertEqual((await self.http.post(self.profile_url("owner") + "/email/confirm", headers=self.headers("owner"), json={"challengeId": challenge, "code": code})).status_code, 400)
 
     async def test_email_duplicates_password_and_delivery_failure_leave_email_intact(self):

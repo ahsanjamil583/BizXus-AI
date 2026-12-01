@@ -20,8 +20,8 @@ else - no code, no data migration, no change to the web client.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from datetime import UTC, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 import httpx
@@ -433,7 +433,7 @@ def list_provider_descriptors() -> list[dict[str, Any]]:
 
 def gateway_expiry_window() -> str:
     """Easypay wants an explicit expiry on each request."""
-    return (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y%m%d %H%M%S")
+    return (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y%m%d %H%M%S")
 
 
 __all__ = [

@@ -47,6 +47,7 @@ class PermissionsTests(unittest.IsolatedAsyncioTestCase):
 class BusinessModuleTests(unittest.IsolatedAsyncioTestCase):
     async def test_legacy_plan_limits_do_not_restrict_an_enabled_module(self):
         from unittest.mock import AsyncMock, MagicMock, patch
+
         from app.core import module_guard
 
         tenant_id = ObjectId()

@@ -53,6 +53,7 @@ class SecurityTests(unittest.TestCase):
 
     def test_get_current_user_loads_active_user(self):
         from fastapi.security import HTTPAuthorizationCredentials
+
         from app.core.security import get_authenticated_user
 
         user = {

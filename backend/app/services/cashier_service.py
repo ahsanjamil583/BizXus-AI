@@ -12,7 +12,7 @@ already-issued token stops working immediately rather than at its next expiry.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from bson import ObjectId
 from fastapi import HTTPException, status
@@ -86,7 +86,7 @@ async def _recalculate_cashier_stats(tenant_oid: ObjectId, cashier_id: ObjectId)
     )
     last_order_at = max((order.get("createdAt") for order in orders if order.get("createdAt")), default=None)
     stats = {"totalOrders": len(orders), "totalSales": total_sales, "lastOrderAt": last_order_at}
-    await db.cashiers.update_one({"_id": cashier_id}, {"$set": {"stats": stats, "updatedAt": datetime.now(timezone.utc)}})
+    await db.cashiers.update_one({"_id": cashier_id}, {"$set": {"stats": stats, "updatedAt": datetime.now(UTC)}})
     return stats
 
 
@@ -145,7 +145,7 @@ async def create_cashier(tenant_id: str, payload, user: dict) -> dict:
             detail="That email or phone already belongs to another BizXusAI account.",
         )
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     account = {
         "fullName": full_name,
         "passwordHash": hash_password(payload.password),
@@ -216,7 +216,7 @@ async def update_cashier(tenant_id: str, cashier_id: str, payload, user: dict) -
     tenant_oid, _ = await ensure_owner_tenant(tenant_id, user)
     cashier = await _get_cashier_or_404(tenant_oid, cashier_id)
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     cashier_update: dict = {"updatedAt": now}
     account_update: dict = {"updatedAt": now}
     account_unset: dict = {}
@@ -276,7 +276,7 @@ async def set_cashier_status(tenant_id: str, cashier_id: str, payload, user: dic
     db = get_database()
     tenant_oid, _ = await ensure_owner_tenant(tenant_id, user)
     cashier = await _get_cashier_or_404(tenant_oid, cashier_id)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     is_active = bool(payload.isActive)
 
     await db.cashiers.update_one({"_id": cashier["_id"]}, {"$set": {"isActive": is_active, "updatedAt": now}})
@@ -296,7 +296,7 @@ async def reset_cashier_password(tenant_id: str, cashier_id: str, payload, user:
     tenant_oid, _ = await ensure_owner_tenant(tenant_id, user)
     cashier = await _get_cashier_or_404(tenant_oid, cashier_id)
     validate_password_strength(payload.password, cashier.get("email"), cashier.get("phone"), cashier.get("fullName"))
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     await db.users.update_one(
         {"_id": cashier["userId"]},
         {
@@ -322,7 +322,7 @@ async def delete_cashier(tenant_id: str, cashier_id: str, user: dict) -> dict:
     db = get_database()
     tenant_oid, _ = await ensure_owner_tenant(tenant_id, user)
     cashier = await _get_cashier_or_404(tenant_oid, cashier_id)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     await db.users.update_one(
         {"_id": cashier["userId"]},
         {"$set": {"status": "disabled", "updatedAt": now}, "$inc": {"sessionVersion": 1}},

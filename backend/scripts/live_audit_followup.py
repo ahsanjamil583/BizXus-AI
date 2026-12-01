@@ -4,7 +4,7 @@ import smtplib
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urlparse
+
 import httpx
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -22,10 +22,13 @@ def req(label,path,token=None,method='GET',payload=None):
     start=time.monotonic()
     try:
         r=c.request(method,path,headers={'Authorization':f'Bearer {token}'} if token else {},json=payload)
-        try:b=r.json()
-        except ValueError:b={}
+        try:
+            b=r.json()
+        except ValueError:
+            b={}
         row={'test':label,'method':method,'path':path,'status':r.status_code,'ms':round((time.monotonic()-start)*1000)}
-        if r.status_code>=400:row['error']=b.get('detail','non-JSON response')
+        if r.status_code>=400:
+            row['error']=b.get('detail','non-JSON response')
         save(row)
         return b.get('data'),r
     except Exception as exc:
@@ -39,7 +42,9 @@ for role,cred in creds.items():
     tokens[role]=d['accessToken']
 bt,ct=tokens['business'],tokens['customer']
 tenants,_=req('Owner tenants','/api/v1/tenants/my',bt)
-t=tenants[0]; tid=t['id']; slug=t['slug']
+t=tenants[0]
+tid=t['id']
+slug=t['slug']
 market,_=req('Marketplace','/api/v1/customer/marketplace',ct)
 other=next((b for b in market if b['id']!=tid),None)
 if other:
@@ -69,7 +74,8 @@ for path in ('/','/login','/customer/login','/dashboard','/admin','/businesses/'
     try:
         r=httpx.get('http://localhost:5173'+path,timeout=15)
         save({'test':'Frontend HTTP delivery (not rendered)','path':path,'status':r.status_code,'contentType':r.headers.get('content-type'),'bytes':len(r.content)})
-    except Exception as exc:save({'test':'Frontend HTTP delivery','path':path,'error':type(exc).__name__})
+    except Exception as exc:
+        save({'test':'Frontend HTTP delivery','path':path,'error':type(exc).__name__})
 r=c.options('/api/v1/auth/me',headers={'Origin':'http://localhost:5173','Access-Control-Request-Method':'GET','Access-Control-Request-Headers':'authorization'})
 save({'test':'CORS preflight','status':r.status_code,'allowedOrigin':r.headers.get('access-control-allow-origin')})
 
@@ -80,12 +86,15 @@ bridge_url=settings.whatsapp_bridge_public_url
 try:
     r=httpx.get(bridge_url.rstrip('/')+'/health',timeout=5)
     save({'test':'Configured bridge health','url':bridge_url,'status':r.status_code})
-except Exception as exc:save({'test':'Configured bridge health','url':bridge_url,'error':type(exc).__name__})
+except Exception as exc:
+    save({'test':'Configured bridge health','url':bridge_url,'error':type(exc).__name__})
 
 save({'test':'Integration modes','smsProvider':settings.sms_provider,'emailProvider':settings.email_provider,'smtpHost':settings.smtp_host,'smtpPort':settings.smtp_port,'smtpUsernamePresent':bool(settings.smtp_username),'smtpPasswordPresent':bool(settings.smtp_password),'otpDemoMode':settings.otp_demo_mode,'jazzcashMode':settings.jazzcash_mode,'easypaisaMode':settings.easypaisa_mode,'stripeKeyPresent':bool(settings.stripe_secret_key),'stripeUsesTestKey':settings.stripe_secret_key.startswith('sk_test_'),'groqModel':settings.groq_model})
 try:
     with smtplib.SMTP(settings.smtp_host,settings.smtp_port,timeout=12) as smtp:
-        smtp.ehlo(); smtp.starttls(); smtp.ehlo()
+        smtp.ehlo()
+        smtp.starttls()
+        smtp.ehlo()
         code,_=smtp.login(settings.smtp_username,''.join(settings.smtp_password.split()))
         save({'test':'SMTP connection/TLS/authentication; no message sent','statusCode':code})
 except Exception as exc:

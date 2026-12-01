@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 
@@ -41,7 +41,7 @@ async def send_sms_text(
     """
     db = get_database()
     normalized_provider = _normalize_provider(provider)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     log = {
         "tenantId": tenant_id,
         "provider": normalized_provider,

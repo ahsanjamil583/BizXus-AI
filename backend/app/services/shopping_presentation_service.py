@@ -4,7 +4,10 @@ from bson import ObjectId
 from app.db.mongodb import get_database
 from app.services.customer_portal_common_service import MARKETPLACE_ITEM_QUERY, MARKETPLACE_TENANT_QUERY
 from app.services.marketplace_ai_service import (
-    attach_business_offerings, business_result, load_public_item_custom_keys, product_result,
+    attach_business_offerings,
+    business_result,
+    load_public_item_custom_keys,
+    product_result,
 )
 
 

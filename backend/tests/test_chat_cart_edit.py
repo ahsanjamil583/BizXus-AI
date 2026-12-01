@@ -3,8 +3,10 @@ import unittest
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
+
 from bson import ObjectId
 from fastapi import HTTPException
+
 from app.services import customer_portal_service as service
 
 

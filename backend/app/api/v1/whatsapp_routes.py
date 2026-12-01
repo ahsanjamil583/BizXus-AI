@@ -3,20 +3,20 @@ import logging
 from fastapi import APIRouter, Depends, File, Form, Header, UploadFile
 
 from app.core.responses import success_response
-from app.schemas.whatsapp_schema import WhatsAppDeliveryAck
-from app.services.whatsapp_outbound_service import claim_outbound_message, acknowledge_outbound_message
 from app.core.security import get_current_business_user
 from app.schemas.whatsapp_schema import (
     WhatsAppBridgeInboundRequest,
     WhatsAppBridgeStatusRequest,
+    WhatsAppDeliveryAck,
     WhatsAppMockInboundRequest,
     WhatsAppOutboundRequest,
     WhatsAppSettingsRequest,
 )
+from app.services.whatsapp_outbound_service import acknowledge_outbound_message, claim_outbound_message
 from app.services.whatsapp_service import (
     disconnect_whatsapp_settings,
-    list_bridge_tenants,
     get_whatsapp_settings_for_owner,
+    list_bridge_tenants,
     list_whatsapp_conversations,
     process_bridge_inbound,
     process_bridge_status,

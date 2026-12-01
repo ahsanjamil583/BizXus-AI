@@ -7,7 +7,6 @@ from app.ai.rag.chroma_client import chroma_client
 from app.core.config import settings
 from app.db.mongodb import get_database, get_mongo_status
 
-
 SAFE_PROVIDER_VALUES = {"mock", "baileys", "http", "local", "imagekit", "disabled", ""}
 
 

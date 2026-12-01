@@ -8,8 +8,8 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorClient
 
 from app.db import mongodb
-from app.services.customer_guidance_service import guidance_catalog_query, guidance_reply
 from app.services.ai_chat_service import send_customer_chat_message, send_marketplace_chat_message, send_public_chat_message
+from app.services.customer_guidance_service import guidance_catalog_query, guidance_reply
 from app.services.marketplace_ai_service import fallback_plan, plan_query, run_marketplace_discovery
 from app.services.shopping_context_service import ShoppingContext, get_or_create_shopping_conversation
 from tests.local_mongo import local_test_mongo_uri

@@ -2,10 +2,12 @@
 from contextlib import asynccontextmanager
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, MagicMock, patch
+
 from bson import ObjectId
 from fastapi import HTTPException
-from app.services import stripe_checkout_service as stripe
+
 from app.services import payment_service
+from app.services import stripe_checkout_service as stripe
 
 
 class PaymentPreflightTests(TestCase):
@@ -110,32 +112,38 @@ class CancellationTests(IsolatedAsyncioTestCase):
         self.pending()
         self.retrieve.return_value = {'status':'open','payment_status':'unpaid'}
         self.expire.return_value = {'status':'complete','payment_status':'paid'}
-        with self.assertRaises(HTTPException) as err: await self.cancel()
+        with self.assertRaises(HTTPException) as err:
+            await self.cancel()
         self.assertEqual(err.exception.status_code, 409)
         self.apply.assert_awaited_once()
         self.restore.assert_not_awaited()
 
     async def test_uncertain_attempt_blocks_release(self):
         self.pending(providerSessionId='')
-        with self.assertRaises(HTTPException): await self.cancel()
+        with self.assertRaises(HTTPException):
+            await self.cancel()
         self.restore.assert_not_awaited()
 
     async def test_failed_but_processing_attempt_blocks_release(self):
         self.pending(status='failed')
         self.retrieve.return_value = {'status':'complete','payment_status':'unpaid'}
-        with self.assertRaises(HTTPException): await self.cancel()
+        with self.assertRaises(HTTPException):
+            await self.cancel()
         self.restore.assert_not_awaited()
 
     async def test_paid_or_progressed_or_non_chat_order_cannot_cancel(self):
         original = dict(self.order)
         for change in [{'paymentStatus':'paid'}, {'status':'completed'}, {'chatCheckout':False}, {'paymentPreference':{'method':'cod'}}]:
-            self.order.clear(); self.order.update(original, **change)
-            with self.subTest(change=change), self.assertRaises(HTTPException): await self.cancel()
+            self.order.clear()
+            self.order.update(original, **change)
+            with self.subTest(change=change), self.assertRaises(HTTPException):
+                await self.cancel()
         self.restore.assert_not_awaited()
 
     async def test_inventory_failure_does_not_mark_cancelled(self):
         self.restore.side_effect = HTTPException(409, 'Inventory needs reconciliation')
-        with self.assertRaises(HTTPException): await self.cancel()
+        with self.assertRaises(HTTPException):
+            await self.cancel()
         self.db.transactions.find_one_and_update.assert_not_awaited()
 
 

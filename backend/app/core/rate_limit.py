@@ -22,8 +22,7 @@ import re
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Deque
+from datetime import UTC, datetime, timedelta
 
 from app.core.config import settings
 from app.db.mongodb import get_database
@@ -128,7 +127,7 @@ class InMemoryWindow:
     PRUNE_EVERY = 1000
 
     def __init__(self) -> None:
-        self._hits: dict[str, Deque[float]] = defaultdict(deque)
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
         self._since_prune = 0
         # The window most recently used, so the sweep can tell which buckets have expired
         # rather than only removing ones that happen to be empty already.
@@ -187,9 +186,9 @@ in_memory_window = InMemoryWindow()
 
 
 def _window_start(window_seconds: int, now: datetime | None = None) -> datetime:
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     epoch_seconds = int(now.timestamp())
-    return datetime.fromtimestamp(epoch_seconds - (epoch_seconds % window_seconds), tz=timezone.utc)
+    return datetime.fromtimestamp(epoch_seconds - (epoch_seconds % window_seconds), tz=UTC)
 
 
 async def hit_shared_window(key: str, max_requests: int, window_seconds: int) -> tuple[bool, int]:
@@ -211,7 +210,7 @@ async def hit_shared_window(key: str, max_requests: int, window_seconds: int) ->
     )
     count = int((result or {}).get("count", 1))
     if count > max_requests:
-        retry_after = int((started_at + timedelta(seconds=window_seconds) - datetime.now(timezone.utc)).total_seconds())
+        retry_after = int((started_at + timedelta(seconds=window_seconds) - datetime.now(UTC)).total_seconds())
         return False, max(retry_after, 1)
     return True, 0
 

@@ -10,7 +10,6 @@ disagree about whether two variants are one row or two.
 
 from __future__ import annotations
 
-from typing import Any
 from uuid import uuid4
 
 from app.services.smart_order_service import resolve_requested_variant

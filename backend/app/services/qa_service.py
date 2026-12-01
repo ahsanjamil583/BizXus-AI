@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
-from bson import ObjectId
 from fastapi import HTTPException, status
 
 from app.core.config import settings
@@ -431,7 +430,7 @@ async def build_tenant_qa_report(tenant_id: str, user: dict) -> dict[str, Any]:
         "commands": COMMAND_CHECKS,
         "phaseSummary": build_phase_summary(),
         "latestDemoRun": serialize_document(context.get("latestRun")),
-        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "generatedAt": datetime.now(UTC).isoformat(),
     }
 
 
@@ -446,7 +445,7 @@ async def record_demo_run(tenant_id: str, payload, user: dict) -> dict[str, Any]
     db = get_database()
     tenant_oid = parse_object_id(tenant_id, "tenantId")
     await get_owned_tenant_or_403(tenant_oid, user)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     report = await build_tenant_qa_report(tenant_id, user)
     record = {
         "tenantId": tenant_oid,

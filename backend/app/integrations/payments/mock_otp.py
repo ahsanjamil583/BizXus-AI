@@ -51,7 +51,7 @@ def hash_payment_otp_code(payment_record_id: str, code: str, provider: str) -> s
     The record id is part of the signed message, so a code issued for one payment does
     not verify against another even if both were minted in the same second.
     """
-    message = f"{payment_record_id}:{normalize_payment_otp_code(code)}:{provider}:payment_otp".encode("utf-8")
+    message = f"{payment_record_id}:{normalize_payment_otp_code(code)}:{provider}:payment_otp".encode()
     return hmac.new(settings.signing_key.encode("utf-8"), message, sha256).hexdigest()
 
 

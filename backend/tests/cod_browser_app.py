@@ -1,13 +1,14 @@
 """Real local COD browser fixture. Inherits strict local-database lifecycle guards."""
 import os
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 from bson import ObjectId
 
 from app.db.mongodb import get_database
-from tests.preview_browser_app import app, lifespan as preview_lifespan
+from tests.preview_browser_app import app
+from tests.preview_browser_app import lifespan as preview_lifespan
 
 if os.environ.get("BIZXUS_COD_BROWSER_TEST") != "1":
     raise RuntimeError("COD browser fixture requires explicit opt-in.")
@@ -21,7 +22,7 @@ async def lifespan(application):
         await db.tenants.update_one({"_id": tenant["_id"]}, {"$set": {"status": "active", "websiteStatus": "published"}, "$addToSet": {"enabledModuleCodes": "cashier"}})
         await db.tenant_modules.insert_one({"tenantId": tenant["_id"], "moduleCode": "cashier", "status": "enabled"})
         cashier = await db.users.find_one({"email": "preview-cashier@example.com"})
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         denied = {**cashier, "_id": ObjectId(), "email": "preview-denied@example.com", "phone": "+923009999111", "fullName": "Denied Cashier"}
         await db.users.insert_one(denied)
         for account, allowed in ((cashier, True), (denied, False)):

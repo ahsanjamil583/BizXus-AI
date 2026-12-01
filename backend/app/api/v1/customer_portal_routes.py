@@ -1,12 +1,42 @@
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import HTMLResponse
 
-from app.core.responses import success_response
 from app.core.private_uploads import customer_payment_result
+from app.core.responses import success_response
 from app.core.security import get_current_customer_user
-from app.schemas.customer_portal_schema import CartItemCreateRequest, CartItemUpdateRequest, CustomerChatContextRequest, CustomerChatMessageRequest, MarketplaceChatMessageRequest, CustomerDraftConfirmRequest, CustomerOrderCreateRequest, FavoriteItemRequest
-from app.services.customer_notification_service import list_customer_notifications, mark_all_customer_notifications_read, mark_customer_notification_read
-from app.services.ai_chat_service import get_customer_chat_state, get_marketplace_chat_state, send_customer_chat_message, send_marketplace_chat_message, update_customer_chat_context
+from app.schemas.customer_portal_schema import (
+    CartItemCreateRequest,
+    CartItemUpdateRequest,
+    ChatCartAddRequest,
+    ChatCheckoutConfirmRequest,
+    ChatCheckoutReviewRequest,
+    CustomerChatContextRequest,
+    CustomerChatMessageRequest,
+    CustomerDraftConfirmRequest,
+    CustomerOrderCreateRequest,
+    FavoriteItemRequest,
+    MarketplaceChatMessageRequest,
+)
+from app.schemas.payment_schema import (
+    GatewayCheckoutRequest,
+    StripeCheckoutSessionRequest,
+    StripePaymentSyncRequest,
+    WalletOtpCheckoutRequest,
+    WalletOtpVerifyRequest,
+)
+from app.services.ai_chat_service import (
+    get_customer_chat_state,
+    get_marketplace_chat_state,
+    send_customer_chat_message,
+    send_marketplace_chat_message,
+    update_customer_chat_context,
+)
+from app.services.chat_checkout_service import add_focused_cart_item, confirm_cart_order, review_cart_order
+from app.services.customer_notification_service import (
+    list_customer_notifications,
+    mark_all_customer_notifications_read,
+    mark_customer_notification_read,
+)
 from app.services.customer_portal_service import (
     add_cart_item,
     add_customer_favorite,
@@ -16,25 +46,29 @@ from app.services.customer_portal_service import (
     get_customer_cart,
     get_customer_order,
     get_customer_transaction,
-    list_customer_favorites,
     get_marketplace_business,
     get_marketplace_item,
+    list_customer_favorites,
     list_customer_orders,
     list_customer_transactions,
     list_marketplace_businesses,
     list_marketplace_catalog,
     list_marketplace_items,
+    remove_cart_item,
     remove_customer_favorite,
     reorder_customer_transaction,
-    remove_cart_item,
     update_cart_item,
 )
-from app.services.payment_service import submit_customer_payment_proof
-from app.services.payment_service import create_customer_stripe_checkout_session, create_gateway_checkout, get_customer_payment_receipt_html, resend_wallet_otp_payment, start_wallet_otp_payment, sync_customer_stripe_checkout_session, verify_wallet_otp_payment
-from app.schemas.payment_schema import GatewayCheckoutRequest, StripeCheckoutSessionRequest, StripePaymentSyncRequest, WalletOtpCheckoutRequest, WalletOtpVerifyRequest
-
-from app.schemas.customer_portal_schema import ChatCartAddRequest, ChatCheckoutReviewRequest, ChatCheckoutConfirmRequest
-from app.services.chat_checkout_service import add_focused_cart_item, review_cart_order, confirm_cart_order
+from app.services.payment_service import (
+    create_customer_stripe_checkout_session,
+    create_gateway_checkout,
+    get_customer_payment_receipt_html,
+    resend_wallet_otp_payment,
+    start_wallet_otp_payment,
+    submit_customer_payment_proof,
+    sync_customer_stripe_checkout_session,
+    verify_wallet_otp_payment,
+)
 
 router = APIRouter(prefix="/customer", tags=["customer-portal"])
 

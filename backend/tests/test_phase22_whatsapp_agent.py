@@ -15,8 +15,8 @@ from fastapi.testclient import TestClient
 from app.services import whatsapp_service
 from app.services.whatsapp_service import (
     build_bridge_pairing_url,
-    list_bridge_tenants,
     build_whatsapp_deep_link,
+    list_bridge_tenants,
     normalize_phone,
     process_bridge_inbound,
     process_bridge_status,
@@ -160,7 +160,8 @@ class BridgeTenantDiscoveryTests(unittest.IsolatedAsyncioTestCase):
         db = MagicMock()
         db.whatsapp_integrations.find = MagicMock(return_value=_Cursor(integrations))
         db.tenants.find_one = AsyncMock(return_value=tenant)
-        db.tenant_modules.find_one = AsyncMock(return_value={"status": "enabled"} if module_enabled else None)
+        db.modules.find_one = AsyncMock(return_value={"code": "whatsapp_agent", "category": "ai", "isActive": True})
+        db.tenant_modules.find_one = AsyncMock(return_value={"status": "enabled" if module_enabled else "disabled"})
         return db
 
     async def test_discovery_is_disabled_until_a_key_is_configured(self):
@@ -184,6 +185,7 @@ class BridgeTenantDiscoveryTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(whatsapp_service.settings, "whatsapp_bridge_admin_key", "right-key"),
             patch.object(whatsapp_service, "get_database", return_value=db),
+            patch("app.core.module_guard.get_database", return_value=db),
         ):
             data = await list_bridge_tenants("right-key")
         self.assertEqual(data["tenants"], [{"tenantId": str(tenant_oid), "bridgeToken": "tok-1", "label": "Style"}])
@@ -202,6 +204,7 @@ class BridgeTenantDiscoveryTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(whatsapp_service.settings, "whatsapp_bridge_admin_key", "right-key"),
             patch.object(whatsapp_service, "get_database", return_value=db),
+            patch("app.core.module_guard.get_database", return_value=db),
         ):
             data = await list_bridge_tenants("right-key")
         self.assertEqual(data["tenants"], [])
@@ -211,6 +214,7 @@ class BridgeTenantDiscoveryTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(whatsapp_service.settings, "whatsapp_bridge_admin_key", "right-key"),
             patch.object(whatsapp_service, "get_database", return_value=db),
+            patch("app.core.module_guard.get_database", return_value=db),
         ):
             data = await list_bridge_tenants("right-key")
         self.assertEqual(data["tenants"], [])

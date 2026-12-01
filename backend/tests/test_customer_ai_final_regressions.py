@@ -3,10 +3,14 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock, patch
+
 from bson import ObjectId
 from fastapi import HTTPException
-from app.services import ai_chat_service as chat, customer_portal_service as portal
-from app.services import stripe_checkout_service as stripe, payment_service as payments
+
+from app.services import ai_chat_service as chat
+from app.services import customer_portal_service as portal
+from app.services import payment_service as payments
+from app.services import stripe_checkout_service as stripe
 
 
 class FinalCustomerAIRegressions(IsolatedAsyncioTestCase):

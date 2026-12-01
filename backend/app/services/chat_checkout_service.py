@@ -4,9 +4,9 @@ A review is stored under the existing conversation lease and binds the precise c
 line prices, variants, fulfillment and payment choice to a one-time transaction ID.
 The normal transaction builder still owns stock reservations and payment state.
 """
-from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
 import logging
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 
 from bson import ObjectId
 from fastapi import HTTPException
@@ -14,22 +14,29 @@ from fastapi import HTTPException
 from app.core.cart_lines import build_cart_line, cart_line_key
 from app.core.object_ids import parse_object_id, serialize_document
 from app.core.public_views import customer_order_view
-from app.db.mongodb import get_database
 from app.db.atomic_checkout import atomic_checkout
-from app.services.customer_cart_store import active_cart_scope, cart_version, consume_cart, proposal_matches_cart
+from app.db.mongodb import get_database
 from app.schemas.customer_portal_schema import CartItemCreateRequest
 from app.services import customer_portal_service as portal
 from app.services.ai_chat_service import get_customer_chat_state, save_message
 from app.services.category_config_service import validate_tenant_fulfillment
-from app.services.customer_portal_common_service import get_marketplace_item_or_404
 from app.services.custom_field_service import validate_custom_values_for_tenant_oid
+from app.services.customer_cart_store import active_cart_scope, cart_version, consume_cart, proposal_matches_cart
+from app.services.customer_portal_common_service import get_marketplace_item_or_404
 from app.services.order_validation_service import normalize_fulfillment, normalize_notes
 from app.services.payment_service import get_customer_payment_options_for_tenant, normalize_customer_payment_preference
-from app.services.shopping_context_service import (get_owned_shopping_conversation, get_shopping_business,
-    shopping_conversation_lock, check_shopping_revision, load_shopping_context, save_shopping_context, unlocked_shopping_conversation)
-from app.services.smart_order_service import active_variants, build_transaction_line, resolve_requested_order_items, MAX_LINE_QUANTITY
-from app.services.transaction_workflow_service import infer_transaction_type
+from app.services.shopping_context_service import (
+    check_shopping_revision,
+    get_owned_shopping_conversation,
+    get_shopping_business,
+    load_shopping_context,
+    save_shopping_context,
+    shopping_conversation_lock,
+    unlocked_shopping_conversation,
+)
+from app.services.smart_order_service import MAX_LINE_QUANTITY, active_variants, build_transaction_line, resolve_requested_order_items
 from app.services.stripe_checkout_service import validate_chat_payment
+from app.services.transaction_workflow_service import infer_transaction_type
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +130,7 @@ async def review_cart_order(slug, payload, user):
             raise HTTPException(422, "Cart is empty.")
         details = await validate_details(tenant, payload.fulfillment, payload.paymentMethod, payload.notes, payload.customFields)
         resolved, lines, subtotal = await resolve_requested_order_items(tenant, cart["items"], db)
-        for stored, line in zip(cart["items"], lines):
+        for stored, line in zip(cart["items"], lines, strict=False):
             if cart_line_key(stored) != cart_line_key(line) or any((stored.get(key) or {}) != (line.get(key) or {}) for key in ("selectedOptions", "selectedVariantName")):
                 raise conflict()
         if len({line["currency"] for line in lines}) != 1:
@@ -131,7 +138,7 @@ async def review_cart_order(slug, payload, user):
         transaction_type = infer_transaction_type(None, resolved)
         available_methods = details.pop("availableMethods", None)
         validate_chat_payment(details["paymentMethod"], transaction_type, lines, subtotal, available_methods=available_methods)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         review = {"id": str(ObjectId()), "revision": context.revision, "cartId": cart["_id"],
                   "cartVersion": cart_version(cart), "lines": commercial_lines(lines), "subtotal": subtotal,
                   "transactionType": transaction_type, "details": details,
@@ -186,7 +193,7 @@ async def confirm_cart_order(slug, payload, user):
         review = conv.get("chatCheckoutReview") or {}
         expiry = review.get("expiresAt")
         if (review.get("id") != payload.reviewId or review.get("revision") != payload.contextRevision
-            or not expiry or expiry.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc)):
+            or not expiry or expiry.replace(tzinfo=UTC) <= datetime.now(UTC)):
             raise conflict()
         cart = await db.carts.find_one(active_cart_scope(user["_id"], tenant["_id"]), session=session)
         if not cart or cart_version(cart) != review.get("cartVersion") or proposal_matches_cart(conv.get("pendingBasketConfirmation"), cart):
@@ -198,7 +205,7 @@ async def confirm_cart_order(slug, payload, user):
             raise conflict()
         validate_chat_payment(details["paymentMethod"], review["transactionType"], review["lines"], review["subtotal"], available_methods=available_methods)
         # Writing the reviewed conversation fences context switches and competing chat turns.
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         result = await db.conversations.update_one(
             {**conversation_scope, "chatCheckoutReview.id": payload.reviewId, **unlocked_shopping_conversation(now)},
             {"$set": {"pendingOrderDraft": {}, "pendingBasketConfirmation": {}, "summary": "Order confirmed.", "updatedAt": now},

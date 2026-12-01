@@ -1,21 +1,18 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
 import re
 import secrets
-import hashlib
-import hmac
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from urllib.parse import quote
 
 from bson import ObjectId
 from fastapi import HTTPException, status
 
 from app.core.config import settings
-
-logger = logging.getLogger(__name__)
-
 from app.core.module_guard import ensure_tenant_module_enabled
 from app.core.object_ids import parse_object_id, serialize_document
 from app.core.permissions import get_owned_tenant_or_403
@@ -28,9 +25,11 @@ from app.schemas.whatsapp_schema import (
     WhatsAppOutboundRequest,
     WhatsAppSettingsRequest,
 )
-from app.services.ai_chat_service import build_ai_reply, build_ai_turn, detect_language_mode, load_conversation_messages, save_message
+from app.services.ai_chat_service import build_ai_turn, detect_language_mode, load_conversation_messages, save_message
 from app.services.business_notification_service import create_business_notification
 from app.services.knowledge_visibility import project_public_messages, sanitize_customer_messages
+
+logger = logging.getLogger(__name__)
 
 HANDOFF_REPLY = "I have marked this conversation for owner handoff. The business team can review it from the dashboard."
 DEFAULT_FALLBACK_REPLY = "Sorry, main is waqt WhatsApp reply complete nahi kar pa raha. Business owner ko notify kar diya gaya hai."
@@ -130,7 +129,7 @@ def bridge_is_online(integration: dict | None) -> bool:
             return False
     if not isinstance(seen, datetime):
         return False
-    age = (datetime.now(timezone.utc) - seen.replace(tzinfo=seen.tzinfo or timezone.utc)).total_seconds()
+    age = (datetime.now(UTC) - seen.replace(tzinfo=seen.tzinfo or UTC)).total_seconds()
     return 0 <= age <= 90
 
 
@@ -218,7 +217,7 @@ async def get_whatsapp_settings_for_owner(tenant_id: str, user: dict) -> dict:
 async def upsert_whatsapp_settings(tenant_id: str, payload: WhatsAppSettingsRequest, user: dict) -> dict:
     db = get_database()
     tenant_oid, tenant = await _get_tenant_for_whatsapp_owner(tenant_id, user)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     business_number = normalize_phone(payload.businessWhatsAppNumber)
     existing_doc = await db.whatsapp_integrations.find_one({"tenantId": tenant_oid}) or {}
     provider = str(payload.provider or "mock").strip().lower()
@@ -255,7 +254,7 @@ async def upsert_whatsapp_settings(tenant_id: str, payload: WhatsAppSettingsRequ
 async def disconnect_whatsapp_settings(tenant_id: str, user: dict) -> dict:
     db = get_database()
     tenant_oid, tenant = await _get_tenant_for_whatsapp_owner(tenant_id, user)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     await db.whatsapp_integrations.update_one(
         {"tenantId": tenant_oid},
         {
@@ -275,7 +274,7 @@ async def disconnect_whatsapp_settings(tenant_id: str, user: dict) -> dict:
 async def refresh_whatsapp_bridge_token(tenant_id: str, user: dict) -> dict:
     db = get_database()
     tenant_oid, tenant = await _get_tenant_for_whatsapp_owner(tenant_id, user)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     await db.whatsapp_integrations.update_one(
         {"tenantId": tenant_oid},
         {"$set": {"bridgeToken": secrets.token_urlsafe(32), "updatedAt": now}},
@@ -305,7 +304,7 @@ async def _log_inbound_message(
     raw_payload: dict | None = None,
 ) -> None:
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     await db.whatsapp_message_logs.insert_one(
         {
             "tenantId": tenant_id,
@@ -352,7 +351,7 @@ async def _create_whatsapp_owner_notification(
 
 async def _get_or_create_conversation(db, tenant: dict, customer_phone: str, customer_name: str) -> dict:
     normalized_phone = normalize_phone(customer_phone)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     conversation = await db.conversations.find_one(
         {
             "tenantId": tenant["_id"],
@@ -421,7 +420,7 @@ async def process_whatsapp_inbound(
                 "handoffRequired": conversation.get("status") == "handoff",
             }
 
-    inbound_received_at = datetime.now(timezone.utc)
+    inbound_received_at = datetime.now(UTC)
     await _log_inbound_message(
         tenant_id=tenant["_id"],
         conversation_id=conversation["_id"],
@@ -515,7 +514,7 @@ async def process_whatsapp_inbound(
         tool_calls = [{"tool": "auto_reply_gate", "autoReplyEnabled": False}]
         reply_meta = {"intent": "manual_review", "confidence": 1.0, "responseSource": "manual_review_rule", "knowledgeCount": 0, "localizationScore": 1.0}
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     conversation_updates = {}
     if reply_meta["responseSource"] in {"handoff_rule", "agent_disabled_rule", "manual_review_rule"} and (conversation.get("whatsappCheckout") or {}).get("status") == "ready":
         conversation_updates["whatsappCheckout"] = {}
@@ -611,7 +610,7 @@ async def simulate_whatsapp_inbound(tenant_id: str, payload: WhatsAppMockInbound
         customer_phone=payload.customerPhone,
         customer_name=payload.customerName,
         message_text=payload.messageText,
-        provider_message_id=payload.providerMessageId or f"mock-in-{int(datetime.now(timezone.utc).timestamp())}",
+        provider_message_id=payload.providerMessageId or f"mock-in-{int(datetime.now(UTC).timestamp())}",
         raw_payload={"mock": True, "source": "dashboard_simulator"},
     )
 
@@ -706,7 +705,7 @@ async def process_bridge_status(payload: WhatsAppBridgeStatusRequest, bridge_tok
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid WhatsApp bridge token or tenant.")
 
     await ensure_tenant_module_enabled(tenant_oid, "whatsapp_agent")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     connected_number = normalize_phone(payload.connectedNumber)
     update_doc = {
         "bridgeStatus": payload.status,
@@ -747,7 +746,7 @@ async def process_bridge_inbound(payload: WhatsAppBridgeInboundRequest, bridge_t
         raise HTTPException(403, "Business is inactive.")
     await ensure_tenant_module_enabled(tenant_oid, "whatsapp_agent")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     connected_number = normalize_phone(payload.connectedNumber)
     if connected_number:
         await db.whatsapp_integrations.update_one(

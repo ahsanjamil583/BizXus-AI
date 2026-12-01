@@ -5,11 +5,15 @@ from unittest.mock import AsyncMock, patch
 from bson import ObjectId
 from fastapi import HTTPException
 
+from app.core.rate_limit import resolve_rule
 from app.services.marketplace_ai_service import (
-    fallback_plan, sanitize_plan, business_result, product_result, run_marketplace_discovery,
+    business_result,
+    fallback_plan,
+    product_result,
+    run_marketplace_discovery,
+    sanitize_plan,
 )
 from app.services.shopping_context_service import ShoppingContext, check_shopping_revision
-from app.core.rate_limit import resolve_rule
 
 
 def fixture():

@@ -1,6 +1,6 @@
 import logging
 import secrets
-from datetime import UTC, datetime, timezone
+from datetime import UTC, datetime
 
 from bson import ObjectId
 from fastapi import HTTPException, status
@@ -16,11 +16,11 @@ from app.core.permissions import get_owned_tenant_or_403
 from app.db.mongodb import get_database
 from app.services.category_config_service import tenant_fulfillment_rules
 from app.services.custom_field_service import list_customer_transaction_fields
-from app.services.customer_guidance_service import SOURCE as GUIDANCE_SOURCE, guidance_catalog_query, guidance_reply
 from app.services.customer_cart_store import active_cart_scope, cart_version
+from app.services.customer_guidance_service import SOURCE as GUIDANCE_SOURCE
+from app.services.customer_guidance_service import guidance_catalog_query, guidance_reply
 from app.services.customer_portal_common_service import get_customer_profile_and_user, get_marketplace_tenant_or_404
 from app.services.knowledge_visibility import project_public_messages, sanitize_customer_messages
-from app.services.payment_service import get_customer_payment_options_for_tenant
 from app.services.marketplace_ai_service import (
     OVERVIEW_MORE,
     build_catalog_overview,
@@ -29,7 +29,7 @@ from app.services.marketplace_ai_service import (
     marketplace_cart_guidance,
     run_marketplace_discovery,
 )
-from app.services.shopping_presentation_service import business_chat_results, get_shopping_presentation, visible_result_snapshots
+from app.services.payment_service import get_customer_payment_options_for_tenant
 from app.services.shopping_context_service import (
     RECENT_PRODUCT_LIMIT,
     ShoppingContext,
@@ -45,6 +45,7 @@ from app.services.shopping_context_service import (
     shopping_conversation_view,
     unlocked_shopping_conversation,
 )
+from app.services.shopping_presentation_service import business_chat_results, get_shopping_presentation, visible_result_snapshots
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,7 @@ async def save_message(
         "confidence": confidence,
         "ragSources": rag_sources or [],
         "toolCalls": tool_calls or [],
-        "createdAt": datetime.now(timezone.utc),
+        "createdAt": datetime.now(UTC),
     }
     if response_source is not None:
         message["responseSource"] = response_source
@@ -160,7 +161,7 @@ def public_conversation_view(conversation: dict | None, *, hide_summary: bool = 
 
 async def get_or_create_public_conversation(tenant: dict, conversation_id: str | None = None) -> dict:
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     existing = await resolve_public_conversation(tenant, conversation_id)
     if existing:
         return existing
@@ -463,7 +464,7 @@ async def send_marketplace_chat_message(message_text: str, current_user: dict, *
                 previous_plan=conversation.get("lastMarketplacePlan"),
                 guidance_context=conversation.get("guidanceContext"),
             )
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         last_plan_update = {}
         if turn.get("guidanceContext"):
             last_plan_update["lastMarketplacePlan"] = None
@@ -547,7 +548,7 @@ async def send_customer_chat_message(
                 recent_items = list(dict.fromkeys([
                     *(product["id"] for product in results["products"]), *context.recent_item_ids,
                 ]))[:RECENT_PRODUCT_LIMIT]
-                now = datetime.now(timezone.utc)
+                now = datetime.now(UTC)
                 updated = await db.conversations.find_one_and_update(
                     {"_id": conversation["_id"], "shoppingLease.token": conversation["shoppingLease"]["token"]},
                     {"$set": {
@@ -620,7 +621,7 @@ async def send_customer_chat_message(
                 "chatCheckoutReview": None, "pendingOrderDraft": legacy_draft,
                 "pendingBasketConfirmation": turn.get("pendingConfirmation") or {},
             }
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         updated = await db.conversations.find_one_and_update(
             {"_id": conversation["_id"], "shoppingLease.token": conversation["shoppingLease"]["token"]},
             {"$set": {
@@ -674,7 +675,7 @@ async def clear_customer_conversation_draft(slug: str, conversation_id: str | No
     summary = "Draft order confirmed."
     if transaction:
         summary = f"Draft transaction confirmed as {transaction.get('transactionNumber', 'transaction')}."
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     # The original draft was atomically claimed before placing the order.
     # A later turn may already have produced a new draft; never erase it here.
     await db.conversations.update_one(
@@ -723,7 +724,7 @@ async def send_public_chat_message(slug: str, message_text: str, conversation_id
     rag_sources = turn["ragSources"]
     tool_calls = turn["toolCalls"]
     reply_meta = turn["meta"]
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     await db.conversations.update_one(
         {"_id": conversation["_id"]},
         {

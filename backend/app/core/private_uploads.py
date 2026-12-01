@@ -1,7 +1,7 @@
 import hashlib
 import hmac
-import time
 import re
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -45,7 +45,7 @@ class ProtectedUploads(StaticFiles):
         try:
             relative = resolved.relative_to(base)
         except ValueError:
-            raise HTTPException(status_code=404)
+            raise HTTPException(status_code=404) from None
         private = relative.parts and relative.parts[0].lower() in {"payment-proofs", "knowledge-base"}
         if private:
             query = parse_qs(scope.get("query_string", b"").decode())

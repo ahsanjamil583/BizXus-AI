@@ -2,7 +2,7 @@
 import asyncio
 import hmac
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
 from fastapi import HTTPException
@@ -25,7 +25,7 @@ async def update_personal_profile(user, payload):
     require_profile_account(user)
     db = get_database()
     phone = normalize_optional_pk_phone(payload.phone) if payload.phone else ""
-    update = {"fullName": payload.fullName, "updatedAt": datetime.now(timezone.utc)}
+    update = {"fullName": payload.fullName, "updatedAt": datetime.now(UTC)}
     if phone != user.get("phone", "") or (not phone and user.get("isPhoneVerified")):
         update.update(isPhoneVerified=False, phoneVerifiedAt=None)
     if phone:
@@ -61,7 +61,7 @@ async def request_email_change(user, payload):
         raise HTTPException(422, "Enter a different email address.")
     if await db.users.find_one({"email": email}):
         raise HTTPException(409, "That email is already registered.")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     request_id = secrets.token_hex(16)
     code = f"{secrets.randbelow(1000000):06d}"
     pending = {"id": request_id, "email": email, "codeHash": _code_hash(user["_id"], request_id, email, code),
@@ -94,10 +94,10 @@ async def confirm_email_change(user, payload):
     # Reload for every attempt; authentication snapshots must not overwrite attempt counters.
     fresh = await db.users.find_one({"_id": user["_id"]})
     pending = (fresh or {}).get("pendingEmailChange") or {}
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expiry = pending.get("expiresAt")
     if expiry and expiry.tzinfo is None:
-        expiry = expiry.replace(tzinfo=timezone.utc)
+        expiry = expiry.replace(tzinfo=UTC)
     if (pending.get("id") != payload.challengeId or not pending.get("delivered") or not expiry or expiry <= now
             or pending.get("sessionVersion") != user.get("sessionVersion", 0) or pending.get("oldEmail") != user.get("email")):
         raise HTTPException(400, "Verification expired or unavailable. Request a new code.")

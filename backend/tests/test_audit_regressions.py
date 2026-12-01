@@ -1,21 +1,29 @@
-import unittest
 import tempfile
+import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 from bson import ObjectId
 from fastapi import FastAPI, HTTPException
-from fastapi.testclient import TestClient
 from fastapi.security import HTTPAuthorizationCredentials
+from fastapi.testclient import TestClient
 
-from app.core.private_uploads import _signature, payment_record_view, ProtectedUploads
+from app.core.private_uploads import ProtectedUploads, _signature, payment_record_view
 from app.core.public_views import customer_order_view, public_business_view
-from app.core.security import create_access_token, create_refresh_token, decode_token, ensure_current_session, verify_password, hash_password, require_auth_in_production
-from app.services.reporting_service import _parse_summary_date
+from app.core.security import (
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    ensure_current_session,
+    hash_password,
+    require_auth_in_production,
+    verify_password,
+)
 from app.services.report_scheduler import report_is_due
+from app.services.reporting_service import _parse_summary_date
 from app.services.whatsapp_service import bridge_is_online, build_bridge_pairing_url
 
 
@@ -82,18 +90,18 @@ class AuditRegressionTests(unittest.TestCase):
 
     def test_daily_boundary_uses_pakistan_midnight(self):
         start = _parse_summary_date("2026-09-11")
-        self.assertEqual(start.astimezone(timezone.utc).isoformat(), "2026-09-10T19:00:00+00:00")
+        self.assertEqual(start.astimezone(UTC).isoformat(), "2026-09-10T19:00:00+00:00")
 
     def test_scheduler_respects_saved_time_and_enabled_flag(self):
         config = {"enabled": True, "deliveryTime": "21:00", "timezone": "Asia/Karachi"}
-        self.assertFalse(report_is_due(config, datetime(2026, 9, 11, 15, 59, tzinfo=timezone.utc)))
-        self.assertTrue(report_is_due(config, datetime(2026, 9, 11, 16, 0, tzinfo=timezone.utc)))
-        self.assertFalse(report_is_due({**config, "enabled": False}, datetime.now(timezone.utc)))
+        self.assertFalse(report_is_due(config, datetime(2026, 9, 11, 15, 59, tzinfo=UTC)))
+        self.assertTrue(report_is_due(config, datetime(2026, 9, 11, 16, 0, tzinfo=UTC)))
+        self.assertFalse(report_is_due({**config, "enabled": False}, datetime.now(UTC)))
 
     def test_bridge_requires_a_recent_heartbeat(self):
-        doc = {"isConnected": True, "bridgeStatus": "ready", "bridgeLastSeenAt": datetime.now(timezone.utc)}
+        doc = {"isConnected": True, "bridgeStatus": "ready", "bridgeLastSeenAt": datetime.now(UTC)}
         self.assertTrue(bridge_is_online(doc))
-        self.assertFalse(bridge_is_online({**doc, "bridgeLastSeenAt": datetime.now(timezone.utc) - timedelta(minutes=5)}))
+        self.assertFalse(bridge_is_online({**doc, "bridgeLastSeenAt": datetime.now(UTC) - timedelta(minutes=5)}))
         self.assertFalse(bridge_is_online({**doc, "bridgeStatus": "disconnected"}))
 
     def test_pairing_link_does_not_expose_bridge_token(self):
@@ -104,8 +112,8 @@ class AuditRegressionTests(unittest.TestCase):
 
 class AsyncAuditTests(unittest.IsolatedAsyncioTestCase):
     async def test_existing_seed_admin_is_never_overwritten(self):
-        from app.db.seeders.seed_admin import seed_default_admin
         from app.core.config import settings
+        from app.db.seeders.seed_admin import seed_default_admin
         users = SimpleNamespace(find_one=AsyncMock(return_value={"_id": ObjectId(), "passwordHash": "existing"}), update_one=AsyncMock())
         # Exercise an existing CONFIGURED admin, independently of a developer's .env.
         # Multiple backends must never replace its credentials when they start.

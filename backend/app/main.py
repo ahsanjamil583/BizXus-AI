@@ -8,16 +8,16 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from app.core.private_uploads import ProtectedUploads
 
 from app.api.v1.router import api_router
 from app.core.config import settings, warn_about_insecure_settings
 from app.core.logging import configure_logging
 from app.core.middleware import RequestIdMiddleware, SecurityHeadersMiddleware, SimpleRateLimitMiddleware
+from app.core.private_uploads import ProtectedUploads
 from app.db.indexes import create_indexes
 from app.db.mongodb import close_mongo_connection, connect_to_mongo
-from app.db.seeders.seed_business_categories import seed_business_categories
 from app.db.seeders.seed_admin import seed_default_admin
+from app.db.seeders.seed_business_categories import seed_business_categories
 from app.db.seeders.seed_modules import seed_modules
 from app.services.report_scheduler import report_scheduler_loop
 from app.services.stripe_checkout_service import stripe_reconciliation_loop

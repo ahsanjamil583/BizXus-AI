@@ -10,6 +10,7 @@ from app.schemas.admin_schema import (
     AdminWebsiteRequestDecisionRequest,
 )
 from app.schemas.module_schema import ModuleCreateRequest
+from app.schemas.profile_schema import IdentityDecisionRequest
 from app.services.admin_service import (
     decide_admin_website_request,
     get_admin_overview,
@@ -23,7 +24,6 @@ from app.services.admin_service import (
     update_admin_user,
 )
 from app.services.module_service import create_module
-from app.schemas.profile_schema import IdentityDecisionRequest
 from app.services.tenant_service import decide_business_identity
 
 router = APIRouter(prefix="/admin", tags=["admin"])

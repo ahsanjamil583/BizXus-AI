@@ -1,5 +1,5 @@
 """Provision business feature defaults without replacing stored preferences."""
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from pymongo.errors import DuplicateKeyError
 
@@ -29,7 +29,7 @@ async def provision_business_modules(tenant: dict, modules: list[dict] | None = 
     modules = await active_business_modules() if modules is None else modules
     module_map = {module["code"]: module for module in modules}
     rows = {row["moduleCode"]: row async for row in db.tenant_modules.find({"tenantId": tenant_id})}
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     def enabled(code: str, seen: set[str]) -> bool:
         if code in rows:

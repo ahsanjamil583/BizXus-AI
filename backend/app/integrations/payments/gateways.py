@@ -11,7 +11,7 @@ the destination of the redirect changes between simulator, sandbox, and live.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.core.config import MOCK_GATEWAY_MODES, settings
@@ -109,7 +109,7 @@ def build_checkout(
             order_ref=txn_ref,
             amount=amount,
             post_back_url=return_url,
-            expiry=(datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y%m%d %H%M%S"),
+            expiry=(datetime.now(UTC) + timedelta(hours=1)).strftime("%Y%m%d %H%M%S"),
             customer_email=customer_email,
             customer_mobile=customer_mobile,
         )

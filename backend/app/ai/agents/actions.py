@@ -850,7 +850,7 @@ class BasketAction:
         }
 
     @classmethod
-    def from_storage(cls, data: dict[str, Any]) -> "BasketAction":
+    def from_storage(cls, data: dict[str, Any]) -> BasketAction:
         """Rebuild a stored action, tolerating anything malformed.
 
         A stored confirmation can be older than the running code, so nothing here may

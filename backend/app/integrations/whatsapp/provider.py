@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from app.core.config import settings
 from app.db.mongodb import get_database
@@ -31,7 +31,7 @@ async def send_whatsapp_text(
     """Store an outbound WhatsApp message log for mock or bridge-based providers."""
     db = get_database()
     normalized_provider = _normalize_provider(provider)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     direct_reply = (raw_context or {}).get("source") == "whatsapp_agent_auto_reply"
     # An OTP body contains the code itself, which defeats storing only a hash in
     # otp_challenges. The bridge reads messageText off this row to actually send it, so

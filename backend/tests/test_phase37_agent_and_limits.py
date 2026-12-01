@@ -1,7 +1,7 @@
 """Regression cover for Phase 4 (owner agent) and Phase 5 (abuse limits)."""
 
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 from bson import ObjectId
@@ -172,7 +172,7 @@ class InMemoryWindowTests(unittest.TestCase):
 
 class SharedWindowTests(unittest.IsolatedAsyncioTestCase):
     def test_window_start_is_aligned_so_workers_agree(self):
-        moment = datetime(2026, 8, 1, 12, 0, 37, tzinfo=timezone.utc)
+        moment = datetime(2026, 8, 1, 12, 0, 37, tzinfo=UTC)
         self.assertEqual(_window_start(60, moment).second, 0)
         self.assertEqual(_window_start(60, moment), _window_start(60, moment + timedelta(seconds=20)))
 

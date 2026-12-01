@@ -1,7 +1,7 @@
 """Publication readiness and owner setup over real HTTP routes and disposable MongoDB."""
 import os
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -40,7 +40,7 @@ class BusinessSetupTests(unittest.IsolatedAsyncioTestCase):
         self.other = await self.register("other")
         admin = {"_id": ObjectId(), "fullName": "Test admin", "email": "admin@example.com",
                  "accountType": "business_owner", "status": "active", "globalRole": "platform_admin",
-                 "createdAt": datetime.now(timezone.utc)}
+                 "createdAt": datetime.now(UTC)}
         await self.db.users.insert_one(admin)
         self.admin = {"Authorization": "Bearer " + security.create_access_token(admin)}
 

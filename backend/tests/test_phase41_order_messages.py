@@ -7,7 +7,7 @@ forwards to other people.
 """
 
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 from bson import ObjectId
@@ -16,7 +16,6 @@ from pymongo.errors import DuplicateKeyError
 from app.services import order_message_service as messages
 from app.services.order_message_service import (
     CHANNEL_EMAIL,
-    CHANNEL_WHATSAPP,
     EVENT_ORDER_PLACED,
     EVENT_PAYMENT_CONFIRMED,
     build_message_content,
@@ -221,7 +220,10 @@ class WhatsAppReachabilityTests(unittest.IsolatedAsyncioTestCase):
         integrations = AsyncMock()
         integrations.find_one.return_value = integration
         fake_db = type("DB", (), {"whatsapp_integrations": integrations})()
-        with patch.object(messages, "get_database", return_value=fake_db):
+        with (
+            patch.object(messages, "get_database", return_value=fake_db),
+            patch("app.core.module_guard.ensure_tenant_module_enabled", new_callable=AsyncMock),
+        ):
             return await messages.whatsapp_is_reachable(TENANT["_id"])
 
     async def test_a_connected_bridge_is_reachable(self):
@@ -232,7 +234,7 @@ class WhatsAppReachabilityTests(unittest.IsolatedAsyncioTestCase):
                 "provider": "baileys",
                 "isConnected": True,
                 "bridgeStatus": "ready",
-                "bridgeLastSeenAt": datetime.now(timezone.utc),
+                "bridgeLastSeenAt": datetime.now(UTC),
             }
         )
         self.assertTrue(ok)
@@ -255,7 +257,7 @@ class WhatsAppReachabilityTests(unittest.IsolatedAsyncioTestCase):
                 "provider": "baileys",
                 "isConnected": True,
                 "bridgeStatus": "ready",
-                "bridgeLastSeenAt": datetime.now(timezone.utc) - timedelta(hours=2),
+                "bridgeLastSeenAt": datetime.now(UTC) - timedelta(hours=2),
             }
         )
         self.assertFalse(ok)

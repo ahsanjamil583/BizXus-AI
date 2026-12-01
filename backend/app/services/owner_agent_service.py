@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from bson import ObjectId
-from fastapi import HTTPException, status
 
 from app.core.module_guard import ensure_tenant_module_enabled
 from app.core.object_ids import parse_object_id, serialize_document
@@ -39,7 +38,7 @@ async def _get_owner_agent_access(tenant_id: str, user: dict) -> tuple[ObjectId,
 
 async def _get_or_create_owner_conversation(tenant: dict, user: dict) -> dict:
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     conversation = await db.conversations.find_one(
         {"tenantId": tenant["_id"], "channel": "owner_agent", "ownerUserId": user["_id"], "status": "open"}
     )
@@ -133,7 +132,7 @@ async def get_owner_agent_insights(tenant_id: str, user: dict) -> dict:
     tenant_oid, tenant = await _get_owner_agent_access(tenant_id, user)
     await sync_low_stock_notifications(tenant_oid)
     analytics = await get_analytics_summary(tenant_id, user)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     pending_count = await db.transactions.count_documents(
         {"tenantId": tenant_oid, "status": {"$in": ["new", "pending", "draft", "requested", "confirmed"]}}
@@ -201,8 +200,8 @@ async def chat_with_owner_agent(tenant_id: str, payload: OwnerAgentChatRequest, 
                 "lastIntent": intent,
                 "lastIntentConfidence": 0.9,
                 "lastAssistantSource": "owner_agent",
-                "lastMessageAt": datetime.now(timezone.utc),
-                "updatedAt": datetime.now(timezone.utc),
+                "lastMessageAt": datetime.now(UTC),
+                "updatedAt": datetime.now(UTC),
             }
         },
     )
@@ -280,7 +279,7 @@ async def _build_owner_context(tenant_id: str, tenant_oid: ObjectId, user: dict,
         ).sort("createdAt", -1).limit(8)
         context["pendingTransactions"] = [serialize_document(row) async for row in cursor]
     if "customer_chats" in intents:
-        since = datetime.now(timezone.utc) - timedelta(days=7)
+        since = datetime.now(UTC) - timedelta(days=7)
         pipeline = [
             {"$match": {"tenantId": tenant_oid, "lastMessageAt": {"$gte": since}}},
             {"$group": {"_id": "$channel", "count": {"$sum": 1}, "lastMessageAt": {"$max": "$lastMessageAt"}}},

@@ -1,6 +1,5 @@
 from fastapi import HTTPException, status
 
-
 ALLOWED_FULFILLMENT_TYPES = {"none", "pickup", "delivery"}
 
 

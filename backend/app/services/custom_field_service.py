@@ -1,6 +1,6 @@
-from datetime import date, datetime, timezone
-from math import isfinite
 import re
+from datetime import UTC, date, datetime
+from math import isfinite
 
 from bson import ObjectId
 from fastapi import HTTPException, status
@@ -173,7 +173,7 @@ async def create_custom_field(tenant_id: str, payload, user: dict) -> dict:
     if existing:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Custom field key already exists for this entity.")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     field = {
         "tenantId": tenant_oid,
         "moduleCode": payload.moduleCode,
@@ -211,7 +211,7 @@ async def update_custom_field(tenant_id: str, field_id: str, payload, user: dict
     if not existing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Custom field not found.")
 
-    update = {"updatedAt": datetime.now(timezone.utc)}
+    update = {"updatedAt": datetime.now(UTC)}
     fields_set = payload.model_fields_set
     for key in ["label", "required", "showInTable", "showInForm", "isPublic", "order", "isActive"]:
         if key in fields_set and getattr(payload, key) is not None:
@@ -238,7 +238,7 @@ async def delete_custom_field(tenant_id: str, field_id: str, user: dict) -> dict
 
     result = await db.custom_field_definitions.update_one(
         {"_id": field_oid, "tenantId": tenant_oid},
-        {"$set": {"isActive": False, "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"isActive": False, "updatedAt": datetime.now(UTC)}},
     )
     if result.matched_count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Custom field not found.")

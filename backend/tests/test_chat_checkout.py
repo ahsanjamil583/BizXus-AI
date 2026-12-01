@@ -1,13 +1,15 @@
 """Focused Phase 6 checkout tests; no live payment provider is invoked."""
 import unittest
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+
 from bson import ObjectId
 from fastapi import HTTPException
+
+from app.schemas.customer_portal_schema import ChatCartAddRequest, ChatCheckoutConfirmRequest, ChatCheckoutReviewRequest
 from app.services import chat_checkout_service as svc
-from app.schemas.customer_portal_schema import ChatCheckoutConfirmRequest, ChatCheckoutReviewRequest, ChatCartAddRequest
 
 
 class CheckoutTests(unittest.IsolatedAsyncioTestCase):
@@ -80,32 +82,37 @@ class CheckoutTests(unittest.IsolatedAsyncioTestCase):
     async def test_stale_cart_does_not_create_order(self):
         review = await self.make_review()
         self.db.carts.find_one.return_value = None
-        with self.assertRaises(HTTPException) as err: await self.confirm(review)
+        with self.assertRaises(HTTPException) as err:
+            await self.confirm(review)
         self.assertEqual(err.exception.status_code, 409)
         self.build.assert_not_awaited()
 
     async def test_expired_review_does_not_claim_cart(self):
         review = await self.make_review()
-        self.conv["chatCheckoutReview"]["expiresAt"] = datetime.now(timezone.utc) - timedelta(seconds=1)
-        with self.assertRaises(HTTPException): await self.confirm(review)
+        self.conv["chatCheckoutReview"]["expiresAt"] = datetime.now(UTC) - timedelta(seconds=1)
+        with self.assertRaises(HTTPException):
+            await self.confirm(review)
         self.db.carts.update_one.assert_not_awaited()
 
     async def test_revision_changed_does_not_claim_cart(self):
         review = await self.make_review()
         self.conv["shoppingContext"]["revision"] += 1
-        with self.assertRaises(HTTPException): await self.confirm(review)
+        with self.assertRaises(HTTPException):
+            await self.confirm(review)
         self.db.carts.update_one.assert_not_awaited()
 
     async def test_changed_payment_config_rejected(self):
         review = await self.make_review()
         self.validate.return_value = {**self.details, "paymentLabel": "Changed"}
-        with self.assertRaises(HTTPException): await self.confirm(review)
+        with self.assertRaises(HTTPException):
+            await self.confirm(review)
         self.db.carts.update_one.assert_not_awaited()
 
     async def test_failed_order_has_no_out_of_session_cart_restore(self):
         review = await self.make_review()
         self.build.side_effect = HTTPException(409, "Price changed")
-        with self.assertRaises(HTTPException): await self.confirm(review)
+        with self.assertRaises(HTTPException):
+            await self.confirm(review)
         self.assertEqual(self.db.carts.update_one.await_count, 1)
         self.assertIs(self.db.carts.update_one.await_args.kwargs["session"], self.session)
         self.assertEqual(self.db.carts.update_one.await_args.args[1]["$set"]["status"], "checked_out")
@@ -153,21 +160,25 @@ class CheckoutTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_pending_basket_action_blocks_review(self):
         self.conv["pendingBasketConfirmation"] = {"actions": [{"kind": "add"}], "cartVersion": svc.cart_version(self.cart)}
-        with self.assertRaises(HTTPException): await self.make_review()
+        with self.assertRaises(HTTPException):
+            await self.make_review()
         self.resolve.assert_not_awaited()
 
     async def test_changed_variant_rejected_at_review(self):
         self.cart["items"][0]["selectedVariantIndex"] = 2
-        with self.assertRaises(HTTPException): await self.make_review()
+        with self.assertRaises(HTTPException):
+            await self.make_review()
         self.build.assert_not_awaited()
 
     async def test_add_requires_valid_focus_and_expected_price(self):
         request = ChatCartAddRequest(**self.base, itemId=str(self.item["_id"]), quantity=1, expectedUnitPrice=99)
         with patch.object(svc, "get_marketplace_item_or_404", new=AsyncMock(return_value=self.item)), patch.object(svc.portal, "add_cart_item", new=AsyncMock()) as add:
-            with self.assertRaises(HTTPException): await svc.add_focused_cart_item("store", request, self.user)
+            with self.assertRaises(HTTPException):
+                await svc.add_focused_cart_item("store", request, self.user)
             add.assert_not_awaited()
             self.context.focused_item = None
-            with self.assertRaises(HTTPException): await svc.add_focused_cart_item("store", request, self.user)
+            with self.assertRaises(HTTPException):
+                await svc.add_focused_cart_item("store", request, self.user)
             add.assert_not_awaited()
 
     async def test_add_uses_existing_cart_service_after_revision_invalidation(self):

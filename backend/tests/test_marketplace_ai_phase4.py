@@ -5,7 +5,6 @@ import os
 import sys
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from bson import ObjectId
@@ -15,11 +14,11 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.ai.agents.shopping_references import resolve_shopping_references
-from app.ai.agents.tools import extract_budget_constraint, extract_numeric_quantity, rank_matching_items
 import app.db.mongodb as mongodb
+from app.ai.agents.shopping_references import resolve_shopping_references
+from app.ai.agents.tools import extract_numeric_quantity, rank_matching_items
 from app.services.ai_chat_service import send_marketplace_chat_message
-from app.services.marketplace_ai_service import business_result, fallback_plan, product_result, run_marketplace_discovery, sanitize_plan
+from app.services.marketplace_ai_service import business_result, fallback_plan, product_result, sanitize_plan
 from app.services.shopping_context_service import ShoppingContext
 from app.services.shopping_presentation_service import visible_result_snapshots
 from tests.local_mongo import local_test_mongo_uri
@@ -304,7 +303,7 @@ class MarketplacePhase4MongoTests(unittest.IsolatedAsyncioTestCase):
             )
             res_p2 = turn_page2["messages"][-1]["marketplaceResults"]
             self.assertEqual(len(res_p2["products"]), 8)
-            self.assertEqual(set(p["id"] for p in res_p1["products"]) & set(p["id"] for p in res_p2["products"]), set())
+            self.assertEqual({p["id"] for p in res_p1["products"]} & {p["id"] for p in res_p2["products"]}, set())
 
             # 3) Business seller lookup
             seller_turn = await send_marketplace_chat_message(

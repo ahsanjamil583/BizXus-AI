@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock, patch
 
 from bson import ObjectId
 
-from app.ai.agents.shopping_references import resolve_shopping_references
 from app.ai.agents.orchestrator_agent import run_customer_agent
+from app.ai.agents.shopping_references import resolve_shopping_references
 from app.ai.agents.tools import generate_agent_response
 from app.services.shopping_context_service import ShoppingContext
 

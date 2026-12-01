@@ -3,12 +3,18 @@
 No LLM-supplied IDs, cross-tenant lookup, cart mutation or payment side effects.
 The existing basket proposal/confirmation layer remains the only writer.
 """
-from dataclasses import dataclass
 import re
+from dataclasses import dataclass
 
 from app.ai.agents.tools import (
-    PRODUCT_FAMILY_SYNONYMS, expand_family_tokens, extract_requested_attributes, find_best_variant_match,
-    format_price, normalize_message_text, tokenize, unavailable_catalog_reply,
+    PRODUCT_FAMILY_SYNONYMS,
+    expand_family_tokens,
+    extract_requested_attributes,
+    find_best_variant_match,
+    format_price,
+    normalize_message_text,
+    tokenize,
+    unavailable_catalog_reply,
 )
 from app.core.item_views import customer_item_view
 
@@ -90,7 +96,7 @@ def _named_items(text, items):
         # Multiple distinguishing name words beat a single common brand/family.
         # Preserve ties rather than choosing an arbitrary product.
         if max(scores) > 1:
-            partial = [item for item, score in zip(partial, scores) if score == max(scores)]
+            partial = [item for item, score in zip(partial, scores, strict=True) if score == max(scores)]
     return exact + partial, bool(exact)
 
 

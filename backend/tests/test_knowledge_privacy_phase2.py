@@ -3,7 +3,7 @@
 import os
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -174,7 +174,7 @@ class KnowledgePrivacyIntegrationTests(unittest.IsolatedAsyncioTestCase):
         private_id = ObjectId()
         inactive_id = ObjectId()
         unclassified_id = ObjectId()
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
         docs = [
             {
@@ -268,7 +268,7 @@ class KnowledgePrivacyIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_historical_guest_and_customer_transcript_sanitization_and_llm_context_isolation(self):
         faq_id = ObjectId()
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         await self.db.knowledge_documents.insert_one(
             {
                 "_id": faq_id,
@@ -381,7 +381,7 @@ class KnowledgePrivacyIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_whatsapp_excludes_restricted_historical_knowledge_from_llm_context(self):
         doc_id = ObjectId()
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         await self.db.knowledge_documents.insert_one(
             {
                 "_id": doc_id,
@@ -444,7 +444,7 @@ class KnowledgePrivacyIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_legacy_classification_list_and_cross_tenant_protection(self):
         legacy_id = ObjectId()
         foreign_id = ObjectId()
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         await self.db.knowledge_documents.insert_many(
             [
                 {

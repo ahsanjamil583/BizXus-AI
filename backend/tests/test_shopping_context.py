@@ -1,7 +1,7 @@
 import asyncio
 import os
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
@@ -151,7 +151,7 @@ class ShoppingContextTests(unittest.IsolatedAsyncioTestCase):
         await self.db.conversations.insert_one({"_id": legacy_id, "customerUserId": self.user["_id"],
                                                 "tenantId": self.tenant["_id"], "channel": "customer_portal", "status": "open"})
         await self.db.messages.insert_one({"conversationId": legacy_id, "tenantId": self.tenant["_id"], "sender": "customer",
-                                           "messageText": "Previous tenant history", "createdAt": datetime.now(timezone.utc)})
+                                           "messageText": "Previous tenant history", "createdAt": datetime.now(UTC)})
 
         def from_context(data):
             return {"fromConversationId": data["context"]["conversationId"], "fromRevision": data["context"]["revision"]}

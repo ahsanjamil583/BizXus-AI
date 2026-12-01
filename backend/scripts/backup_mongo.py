@@ -1,8 +1,8 @@
 import argparse
 import asyncio
-from datetime import datetime, timezone
-from pathlib import Path
 import sys
+from datetime import UTC, datetime
+from pathlib import Path
 
 from bson import json_util
 
@@ -37,13 +37,13 @@ async def export_backup(output_dir: Path, collections: list[str]) -> Path:
     await connect_to_mongo()
     try:
         db = get_database()
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         backup_dir = output_dir / f"bizxus_backup_{timestamp}"
         backup_dir.mkdir(parents=True, exist_ok=True)
 
         manifest = {
             "database": settings.mongodb_db_name,
-            "createdAt": datetime.now(timezone.utc).isoformat(),
+            "createdAt": datetime.now(UTC).isoformat(),
             "collections": [],
         }
 

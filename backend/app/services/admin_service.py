@@ -1,6 +1,5 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
-from bson import ObjectId
 from fastapi import HTTPException, status
 
 from app.core.feature_access import is_business_module, module_view
@@ -17,7 +16,6 @@ from app.services.tenant_service import (
     _validate_tenant_publish_ready,
     build_business_formation_criteria,
 )
-
 
 
 def _serialize_admin_user(user: dict, owned_tenant_count: int = 0) -> dict:
@@ -68,7 +66,7 @@ async def update_admin_user(user_id: str, payload, current_user: dict) -> dict:
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
 
-    update = {"updatedAt": datetime.now(timezone.utc)}
+    update = {"updatedAt": datetime.now(UTC)}
     for key in ["status", "globalRole", "isEmailVerified", "isPhoneVerified"]:
         value = getattr(payload, key)
         if value is not None:
@@ -112,7 +110,7 @@ async def decide_admin_website_request(tenant_id: str, payload, current_user: di
     if not tenant:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found.")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     decision_status = payload.status
     note = (payload.note or "").strip()
     criteria = await build_business_formation_criteria(tenant)
@@ -163,7 +161,7 @@ async def update_admin_tenant(tenant_id: str, payload) -> dict:
     if not existing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found.")
 
-    update = {"updatedAt": datetime.now(timezone.utc)}
+    update = {"updatedAt": datetime.now(UTC)}
     for key in ["name", "description", "contact", "address", "settings", "websiteSettings", "status", "websiteStatus"]:
         value = getattr(payload, key)
         if value is not None:
@@ -263,7 +261,7 @@ async def update_admin_module(module_code: str, payload) -> dict:
     if not existing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Module not found.")
 
-    update = {"updatedAt": datetime.now(timezone.utc)}
+    update = {"updatedAt": datetime.now(UTC)}
     for key in [
         "name",
         "description",
@@ -318,7 +316,7 @@ async def get_admin_overview() -> dict:
         ]
     ).to_list(length=8)
 
-    since = datetime.now(timezone.utc) - timedelta(days=7)
+    since = datetime.now(UTC) - timedelta(days=7)
     new_users_7d = await db.users.count_documents({"createdAt": {"$gte": since}})
     new_tenants_7d = await db.tenants.count_documents({"createdAt": {"$gte": since}})
 

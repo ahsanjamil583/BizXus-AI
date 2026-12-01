@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from app.db.mongodb import get_database, get_mongo_status
 
@@ -134,7 +134,7 @@ async def seed_modules() -> None:
         return
 
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     # Fields a platform admin can edit through update_admin_module are seeded on insert
     # only. `$set`ting the whole default document on every boot silently reverted every
     # admin change to module names or dependencies on restart.

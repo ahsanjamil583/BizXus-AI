@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from bson import ObjectId
@@ -280,7 +280,7 @@ async def create_cashier_order(account: dict, payload) -> dict:
 
     is_paid = payment_method != "unpaid"
     order_status = "completed" if is_paid else "pending"
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     customer_name = str(payload.customerName or "").strip()[:120] or "Walk-in customer"
     customer_phone = normalize_optional_pk_phone_or_blank(payload.customerPhone or "")
     customer_email = normalize_optional_email(payload.customerEmail or "")
@@ -504,7 +504,7 @@ async def get_cashier_dashboard(account: dict) -> dict:
     tenant_oid = tenant["_id"]
     scope = _order_scope_query(cashier, tenant_oid)
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     today_scope = {**scope, "createdAt": {"$gte": day_start}}
 

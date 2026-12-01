@@ -2,25 +2,24 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 
 from app.core.config import settings
-
-logger = logging.getLogger(__name__)
-
-from app.core.item_views import coarse_stock_status, customer_stock_snapshot
+from app.core.item_views import coarse_stock_status
 from app.core.object_ids import serialize_document
 from app.db.mongodb import get_database
 from app.services.category_config_service import hydrate_category_document
-from app.services.localization_service import build_ai_localization_guidance, evaluate_localized_reply, get_language_mode
+from app.services.localization_service import build_ai_localization_guidance, get_language_mode
+from app.services.phase32_utils import likely_food_or_unavailable_keywords
 from app.services.rag_index_service import index_tenant_profile_for_rag
 from app.services.rag_vector_service import hybrid_retrieve_knowledge
-from app.services.smart_order_service import get_line_availability
-from app.services.phase32_utils import likely_food_or_unavailable_keywords
-from app.services.smart_order_service import MAX_LINE_QUANTITY  # one definition of the per-line cap
+from app.services.smart_order_service import (
+    MAX_LINE_QUANTITY,  # one definition of the per-line cap
+    get_line_availability,
+)
 
 ROMAN_URDU_NUMBER_WORDS = {
     "aik": 1,
@@ -51,6 +50,8 @@ ROMAN_URDU_NUMBER_WORDS = {
     "ten": 10,
 }
 
+logger = logging.getLogger(__name__)
+
 NORMALIZATION_REPLACEMENTS = {
     "krdo": "kar do",
     "kr dena": "kar dena",
@@ -58,7 +59,6 @@ NORMALIZATION_REPLACEMENTS = {
     "chaiye": "chahiye",
     "hain": "hai",
     "hy": "hai",
-    "krdo": "kar do",
     "chaie": "chahiye",
     "chaye": "chahiye",
     "kitnay": "kitne",
@@ -196,7 +196,7 @@ CATEGORY_PRODUCT_TERMS = {
 ATTRIBUTE_SYNONYMS = {
     "color": {
         "black", "white", "red", "blue", "green", "yellow", "pink", "purple", "brown", "grey", "gray", "golden",
-        "silver", "orange", "cream", "beige", "maroon", "navy", "sky", "mehroon", "kala", "kali", "black", "safaid",
+        "silver", "orange", "cream", "beige", "maroon", "navy", "sky", "mehroon", "kala", "kali", "safaid",
         "laal", "neela", "neeli", "hara", "hari", "peela", "peeli", "gulabi", "offwhite", "turquoise", "teal", "olive", "mustard", "skin",
     },
     "size": {
@@ -990,7 +990,7 @@ def build_draft_order(tenant: dict[str, Any], message_text: str, matched_items: 
         return {}
 
     primary_item = selected_items[0]
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     draft_lines = [_build_draft_line(item, message_text) for item in selected_items]
     subtotal = sum(float(line.get("subtotal", 0) or 0) for line in draft_lines)
     issues = [
@@ -1422,7 +1422,7 @@ def generate_rule_based_response(
 
     if intent in {"place_order", "ask_availability", "ask_price"} and not matched_items:
         if language_mode in {"roman_urdu", "mixed"}:
-            return f"Mujhe is request ka exact item catalog mein nahi mila. Product ka naam, color, size ya quantity thori clear bhej dein."
+            return "Mujhe is request ka exact item catalog mein nahi mila. Product ka naam, color, size ya quantity thori clear bhej dein."
         return "I could not find an exact catalog item for that request. Please send the product name, color, size, or quantity more clearly."
 
     if knowledge_docs:

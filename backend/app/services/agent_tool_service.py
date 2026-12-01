@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from bson import ObjectId
-from fastapi import HTTPException, status
 
 from app.ai.agents.orchestrator_agent import AGENT_TOOL_CATALOG, run_customer_agent
 from app.core.module_guard import ensure_tenant_module_enabled

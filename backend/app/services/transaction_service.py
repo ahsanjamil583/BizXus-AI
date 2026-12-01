@@ -1,6 +1,6 @@
 import logging
-from datetime import datetime, timezone
 import re
+from datetime import UTC, datetime
 
 from fastapi import HTTPException, status
 
@@ -123,7 +123,7 @@ async def update_transaction(tenant_id: str, transaction_id: str, payload, user:
     transaction_type = existing.get("transactionType", "order")
     updates = {}
     history_entries = []
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     if payload.status is not None:
         new_status = validate_transaction_status(transaction_type, payload.status)

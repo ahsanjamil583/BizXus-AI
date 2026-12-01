@@ -7,7 +7,7 @@ business's spreadsheet actually has.
 """
 
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 from bson import ObjectId
@@ -186,7 +186,7 @@ class ImportValueTests(unittest.TestCase):
         self.assertIsNone(parse_import_date("last tuesday"))
 
     def test_a_naive_datetime_is_pinned_to_utc(self):
-        self.assertEqual(parse_import_date(datetime(2025, 3, 18)).tzinfo, timezone.utc)
+        self.assertEqual(parse_import_date(datetime(2025, 3, 18)).tzinfo, UTC)
 
     def test_status_words_map_onto_the_platform_vocabulary(self):
         self.assertEqual(map_payment_status("Paid"), "paid")

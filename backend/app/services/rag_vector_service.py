@@ -1,7 +1,7 @@
 import hashlib
-import re
 import logging
-from datetime import datetime, timezone
+import re
+from datetime import UTC, datetime
 
 from bson import ObjectId
 
@@ -91,8 +91,8 @@ async def _upsert_knowledge_document_vectors(document: dict) -> dict:
                 "tags": ", ".join(str(tag) for tag in document.get("tags", [])[:12]),
                 "chunkIndex": index,
                 "isActive": bool(document.get("isActive", True)),
-                "createdAt": document.get("createdAt", datetime.now(timezone.utc)).isoformat(),
-                "updatedAt": document.get("updatedAt", datetime.now(timezone.utc)).isoformat(),
+                "createdAt": document.get("createdAt", datetime.now(UTC)).isoformat(),
+                "updatedAt": document.get("updatedAt", datetime.now(UTC)).isoformat(),
                 "contentHash": hashlib.sha256(content.encode()).hexdigest(),
             }
         )
@@ -131,7 +131,7 @@ async def rebuild_tenant_vector_index(tenant_id: ObjectId) -> dict:
         {"_id": tenant_id},
         {
             "$set": {
-                "rag.lastIndexedAt": datetime.now(timezone.utc),
+                "rag.lastIndexedAt": datetime.now(UTC),
                 "rag.knowledgeDocumentCount": total,
                 "rag.activeKnowledgeDocumentCount": active,
                 "rag.chunkCount": total_chunks,

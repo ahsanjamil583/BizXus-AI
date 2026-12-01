@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from bson import ObjectId
 
@@ -15,7 +15,7 @@ async def create_customer_notification(
     metadata: dict | None = None,
 ) -> dict:
     db = get_database()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     notification = {
         "customerUserId": customer_user_id,
         "tenantId": tenant_id,
@@ -69,7 +69,7 @@ async def mark_customer_notification_read(notification_id: str, current_user: di
     notification_oid = parse_object_id(notification_id, "notificationId")
     await db.customer_notifications.update_one(
         {"_id": notification_oid, "customerUserId": current_user["_id"]},
-        {"$set": {"status": "read", "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"status": "read", "updatedAt": datetime.now(UTC)}},
     )
     updated = await db.customer_notifications.find_one({"_id": notification_oid, "customerUserId": current_user["_id"]})
     return serialize_document(updated) if updated else None
@@ -79,6 +79,6 @@ async def mark_all_customer_notifications_read(current_user: dict) -> dict:
     db = get_database()
     result = await db.customer_notifications.update_many(
         {"customerUserId": current_user["_id"], "status": "unread"},
-        {"$set": {"status": "read", "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"status": "read", "updatedAt": datetime.now(UTC)}},
     )
     return {"updatedCount": result.modified_count}

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from bson import ObjectId
@@ -285,7 +285,7 @@ async def build_submission_package(tenant_id: str, user: dict) -> dict[str, Any]
         "latestQaRun": qa_report.get("latestDemoRun"),
         "latestSignoff": serialize_document(latest_signoff),
         "finalCommands": qa_report.get("commands") or [],
-        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "generatedAt": datetime.now(UTC).isoformat(),
     }
 
 
@@ -293,7 +293,7 @@ async def record_submission_signoff(tenant_id: str, payload, user: dict) -> dict
     db = get_database()
     tenant_oid = parse_object_id(tenant_id, "tenantId")
     await get_owned_tenant_or_403(tenant_oid, user)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     package = await build_submission_package(tenant_id, user)
     included_artifacts = normalize_included_artifacts(payload.includedArtifacts or [])
     artifact_summary = build_artifact_summary(included_artifacts)
@@ -352,7 +352,7 @@ async def build_tenant_export_snapshot(tenant_id: str, user: dict) -> dict[str, 
     package = await build_submission_package(tenant_id, user)
     return {
         "exportType": "bizxusai_phase32_tenant_submission_snapshot",
-        "exportedAt": datetime.now(timezone.utc).isoformat(),
+        "exportedAt": datetime.now(UTC).isoformat(),
         "tenant": _safe_document(tenant),
         "submissionPackage": package,
         "collections": {

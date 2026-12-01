@@ -1,6 +1,6 @@
 import asyncio
-from datetime import datetime, timezone
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -16,9 +16,9 @@ from app.core.permissions import get_owned_tenant_or_403
 from app.core.slug import slugify
 from app.db.mongodb import get_database
 from app.services.custom_field_service import validate_custom_values, validate_custom_values_for_tenant_oid
+from app.services.phase32_utils import normalize_excel_header
 from app.services.rag_index_service import index_item_for_rag
 from app.services.storage_service import store_item_image
-from app.services.phase32_utils import normalize_excel_header
 
 ALLOWED_ITEM_TYPES = {"product", "service", "package", "raw_material", "asset", "digital_product"}
 ALLOWED_ITEM_STATUSES = {"active", "inactive", "archived"}
@@ -286,7 +286,7 @@ async def _validate_item_payload(tenant_oid: ObjectId, payload, current_item_oid
 
     category_oid = await _ensure_category_exists(tenant_oid, getattr(payload, "categoryId", None))
 
-    service_details = _service_details_dict(getattr(payload, "serviceDetails"))
+    service_details = _service_details_dict(payload.serviceDetails)
     is_bookable = bool(getattr(payload, "isBookable", False))
     _validate_service_details(str(item_type or "product"), is_bookable, service_details)
 
@@ -315,7 +315,7 @@ async def create_item_category(tenant_id: str, payload, user: dict) -> dict:
         slug = f"{base_slug}-{counter}"
         counter += 1
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     category = {
         "tenantId": tenant_oid,
         "name": payload.name,
@@ -348,7 +348,7 @@ async def update_item_category(tenant_id: str, category_id: str, payload, user: 
     if not existing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item category not found.")
 
-    update = {"updatedAt": datetime.now(timezone.utc)}
+    update = {"updatedAt": datetime.now(UTC)}
     for key in ["name", "description", "isActive"]:
         value = getattr(payload, key)
         if value is not None:
@@ -366,7 +366,7 @@ async def delete_item_category(tenant_id: str, category_id: str, user: dict) -> 
     category_oid = parse_object_id(category_id, "categoryId")
     result = await db.item_categories.update_one(
         {"_id": category_oid, "tenantId": tenant_oid},
-        {"$set": {"isActive": False, "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"isActive": False, "updatedAt": datetime.now(UTC)}},
     )
     if result.matched_count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item category not found.")
@@ -388,7 +388,7 @@ async def create_item(tenant_id: str, payload, user: dict, background_tasks: Bac
     tenant_oid = await _ensure_item_access(tenant_id, user)
     validated = await _validate_item_payload(tenant_oid, payload)
     custom_fields = await _validate_item_custom_fields(tenant_oid, payload.customFields)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     item = {
         "tenantId": tenant_oid,
         "branchId": None,
@@ -529,7 +529,7 @@ async def update_item(tenant_id: str, item_id: str, payload, user: dict, backgro
     )()
     validated = await _validate_item_payload(tenant_oid, merged_payload, item_oid)
 
-    update = {"updatedAt": datetime.now(timezone.utc)}
+    update = {"updatedAt": datetime.now(UTC)}
     for key in ["itemType", "name", "description", "sku", "price", "costPrice", "currency", "unit", "status", "isSellable", "isBookable", "isStockTracked"]:
         value = getattr(payload, key)
         if value is not None:
@@ -573,7 +573,7 @@ async def delete_item(tenant_id: str, item_id: str, user: dict, background_tasks
     item_oid = parse_object_id(item_id, "itemId")
     result = await db.items.update_one(
         {"_id": item_oid, "tenantId": tenant_oid},
-        {"$set": {"status": "archived", "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {"status": "archived", "updatedAt": datetime.now(UTC)}},
     )
     if result.matched_count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found.")
@@ -596,7 +596,7 @@ async def upload_item_image(tenant_id: str, item_id: str, file: UploadFile, user
     image = await store_item_image(tenant_id, item_id, file)
     await db.items.update_one(
         {"_id": item_oid, "tenantId": tenant_oid},
-        {"$push": {"images": image}, "$set": {"updatedAt": datetime.now(timezone.utc)}},
+        {"$push": {"images": image}, "$set": {"updatedAt": datetime.now(UTC)}},
     )
     item = await db.items.find_one({"_id": item_oid, "tenantId": tenant_oid})
     if background_tasks:
@@ -677,8 +677,8 @@ async def import_items_from_excel(tenant_id: str, file: UploadFile, user: dict, 
                             "description": "Created automatically from Excel import.",
                             "parentCategoryId": None,
                             "isActive": True,
-                            "createdAt": datetime.now(timezone.utc),
-                            "updatedAt": datetime.now(timezone.utc),
+                            "createdAt": datetime.now(UTC),
+                            "updatedAt": datetime.now(UTC),
                         }
                         category["_id"] = (await db.item_categories.insert_one(category)).inserted_id
                     category_oid = category["_id"]
@@ -709,7 +709,7 @@ async def import_items_from_excel(tenant_id: str, file: UploadFile, user: dict, 
                 }
                 _validate_service_details(item_type, _bool_value(row_data.get("isBookable"), False), service_details)
 
-                now = datetime.now(timezone.utc)
+                now = datetime.now(UTC)
                 item = {
                     "tenantId": tenant_oid,
                     "branchId": None,
@@ -792,7 +792,7 @@ async def import_items_from_excel(tenant_id: str, file: UploadFile, user: dict, 
             "errors": errors,
             "status": "completed_with_errors" if errors else "completed",
             "createdBy": user["_id"],
-            "createdAt": datetime.now(timezone.utc),
+            "createdAt": datetime.now(UTC),
         }
         import_record["_id"] = (await db.item_imports.insert_one(import_record)).inserted_id
         return {
