@@ -10,6 +10,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from app.db import mongodb
 from app.services.ai_chat_service import send_customer_chat_message, send_marketplace_chat_message, send_public_chat_message
 from app.services.customer_guidance_service import guidance_catalog_query, guidance_reply
+from app.services import marketplace_ai_service as marketplace
 from app.services.marketplace_ai_service import fallback_plan, plan_query, run_marketplace_discovery
 from app.services.shopping_context_service import ShoppingContext, get_or_create_shopping_conversation
 from tests.local_mongo import local_test_mongo_uri
@@ -21,6 +22,105 @@ PROVIDER = "app.services.marketplace_ai_service.generate_{}_response"
 
 
 class EverydayDiscoveryPlanningTests(unittest.IsolatedAsyncioTestCase):
+    async def test_assistant_identity_questions_bypass_catalog_and_model(self):
+        context = ShoppingContext(ObjectId(), ObjectId(), 0)
+        previous_plan = {"mode": "products", "terms": ["pizza"]}
+        with (
+            patch.object(marketplace, "get_database") as database,
+            patch.object(marketplace, "plan_query", new_callable=AsyncMock) as planner,
+            patch.object(marketplace, "search_marketplace", new_callable=AsyncMock) as search,
+        ):
+            for text in ("tell me about yourself", "Please tell me a little about yourself.", "Who are you?", "Aap kaun ho?"):
+                with self.subTest(text=text):
+                    turn = await run_marketplace_discovery(context, text, [], [], previous_plan=previous_plan)
+                    self.assertEqual(turn["source"], "assistant_identity")
+                    self.assertIn("BizXusAI", turn["reply"])
+                    self.assertFalse(turn["results"]["products"])
+                    self.assertFalse(turn["results"]["businesses"])
+                    self.assertNotIn("plan", turn)
+            database.assert_not_called()
+            planner.assert_not_awaited()
+            search.assert_not_awaited()
+
+    async def test_personal_health_question_does_not_resume_or_start_a_search(self):
+        context = ShoppingContext(ObjectId(), ObjectId(), 0)
+        previous_plan = {"discovery": "pharmacy", "needsCity": True}
+        with (
+            patch.object(marketplace, "get_database") as database,
+            patch.object(marketplace, "plan_query", new_callable=AsyncMock) as planner,
+            patch.object(marketplace, "search_marketplace", new_callable=AsyncMock) as search,
+        ):
+            for prior_search in (None, previous_plan):
+                turn = await run_marketplace_discovery(
+                    context, "ok i am feeling sick right now. what should i do now ?? should i eat pizza or not ?",
+                    [], [], previous_plan=prior_search,
+                )
+                self.assertEqual(turn["source"], "safety_rule")
+                self.assertIn("your symptoms", turn["reply"])
+                self.assertFalse(turn["results"]["products"])
+                self.assertFalse(turn["results"]["businesses"])
+                self.assertNotIn("plan", turn)
+            database.assert_not_called()
+            planner.assert_not_awaited()
+            search.assert_not_awaited()
+
+    def test_explicit_product_and_pharmacy_searches_keep_their_subject(self):
+        named_product = fallback_plan("Tell me about Blue Shirt")
+        pizza = fallback_plan("I am feeling sick but show me pizza under PKR 1500")
+        pharmacy = fallback_plan("I'm feeling sick and need some medicine")
+        self.assertEqual(named_product["terms"], ["shirt"])
+        self.assertEqual(named_product["attributes"]["color"], "blue")
+        self.assertEqual(pizza["discovery"], "")
+        self.assertEqual(pizza["terms"], ["pizza"])
+        self.assertEqual(pizza["maxPrice"], 1500)
+        self.assertEqual(pharmacy["discovery"], "pharmacy")
+
+    async def test_semantic_modes_handle_new_phrasings_without_catalog_search(self):
+        context = ShoppingContext(ObjectId(), ObjectId(), 0)
+        cases = (
+            ("Give me a quick rundown of the kind of help you offer", "assistant", "BizXusAI"),
+            ("Hope your week is going well", "small_talk", "help"),
+            ("My stomach is upset. Would spicy food make it worse?", "health_advice", "symptoms"),
+            ("Explain how mountains are formed", "unrelated", "shopping"),
+        )
+        for text, mode, expected in cases:
+            with (
+                self.subTest(text=text),
+                patch(PROVIDER.format("openai"), new=AsyncMock(return_value=f'{{"mode":"{mode}","terms":[]}}')) as provider,
+                patch.object(marketplace, "search_marketplace", new_callable=AsyncMock) as search,
+            ):
+                turn = await run_marketplace_discovery(context, text, [], [])
+                self.assertIn(expected, turn["reply"])
+                self.assertNotIn("plan", turn)
+                self.assertFalse(turn["results"]["products"])
+                provider.assert_awaited_once()
+                search.assert_not_awaited()
+
+    async def test_bad_semantic_label_does_not_hide_an_explicit_search(self):
+        for mode in ("assistant", "health_advice", "unrelated", "clarify"):
+            with self.subTest(mode=mode), patch(
+                PROVIDER.format("openai"), new=AsyncMock(return_value=f'{{"mode":"{mode}","terms":[]}}'),
+            ):
+                plan, _ = await plan_query("Show me chicken pizza under PKR 1500", [])
+                self.assertEqual(plan["mode"], "products")
+                self.assertEqual(plan["terms"], ["chicken pizza"])
+                self.assertEqual(plan["maxPrice"], 1500)
+
+    async def test_unconfirmed_search_from_conversational_text_prompts_for_clarification(self):
+        context = ShoppingContext(ObjectId(), ObjectId(), 0)
+        with (
+            patch(PROVIDER.format("openai"), new=AsyncMock(return_value='{"mode":"products","terms":["mountains"]}')),
+            patch.object(marketplace, "search_marketplace", AsyncMock(return_value={
+                "products": [], "businesses": [], "totalMatches": 0,
+            })),
+            patch.object(marketplace, "_listed_category_names", new_callable=AsyncMock) as categories,
+        ):
+            turn = await run_marketplace_discovery(context, "Explain how mountains are formed", [], [])
+            self.assertEqual(turn["mode"], "clarify")
+            self.assertNotIn("mountains", turn["reply"])
+            self.assertNotIn("plan", turn)
+            categories.assert_not_awaited()
+
     def test_conversational_prompts_and_aliases(self):
         cases = {
             FOOD: "fast_food", "I am craving some fast food": "fast_food",
@@ -265,6 +365,12 @@ class EverydayDiscoveryMongoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(no_match["results"]["totalMatches"], 0)
         self.assertIn("fast food listings in attock", no_match["reply"])
         self.assertEqual(no_match["results"]["businesses"], [])
+
+    async def test_explicit_pizza_search_after_feeling_sick_remains_a_catalog_search(self):
+        result = await self.turn("I'm feeling sick, but show me pizza under PKR 1500")
+        self.assertEqual([product["name"] for product in result["results"]["products"]], ["Pizza"])
+        self.assertFalse(result["plan"].get("needsCity"))
+        self.assertEqual(await self.db.carts.count_documents({}), 0)
 
     async def test_original_and_english_health_prompts_ask_for_city_and_hide_medicines(self):
         conversation = await get_or_create_shopping_conversation(None, self.customer["_id"])
