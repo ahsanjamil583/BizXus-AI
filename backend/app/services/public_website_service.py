@@ -313,7 +313,7 @@ async def _create_public_transaction(
         raise HTTPException(409, "Some items are no longer available. Update your cart and check out again.") from exc
     if not chat_snapshot and any(
         not saved_cart_selection_matches(requested if isinstance(requested, dict) else requested.model_dump(), resolved)
-        for requested, resolved in zip(requested_items, transaction_items)
+        for requested, resolved in zip(requested_items, transaction_items, strict=True)
     ):
         raise HTTPException(409, "An item option changed. Refresh the catalog and choose the option again.")
     if _expected_subtotal is not None and subtotal != _expected_subtotal:

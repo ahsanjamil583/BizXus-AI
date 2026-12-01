@@ -11,8 +11,18 @@ from app.db.mongodb import get_database
 from app.services.business_notification_service import create_business_notification
 from app.services.customer_notification_service import create_customer_notification
 from app.services.customer_service import sync_customer_stats_for_transaction
-from app.services.inventory_service import apply_transaction_inventory_transition, get_inventory_movements_for_transaction, notify_transaction_low_stock, restore_transaction_stock
-from app.services.payment_service import _calculate_payment_summary, close_cod_records_for_transaction, summarize_payment_records_for_transaction, write_reconciling_payment_record
+from app.services.inventory_service import (
+    apply_transaction_inventory_transition,
+    get_inventory_movements_for_transaction,
+    notify_transaction_low_stock,
+    restore_transaction_stock,
+)
+from app.services.payment_service import (
+    _calculate_payment_summary,
+    close_cod_records_for_transaction,
+    summarize_payment_records_for_transaction,
+    write_reconciling_payment_record,
+)
 from app.services.transaction_workflow_service import (
     ALLOWED_TRANSACTION_TYPES,
     get_allowed_payment_statuses,

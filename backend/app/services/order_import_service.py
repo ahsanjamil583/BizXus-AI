@@ -505,10 +505,11 @@ async def confirm_order_import(tenant_id: str, payload, user: dict) -> dict:
         order_number = row_data["orderNumber"].strip().lower()
         protect_duplicate = bool(order_number) or payload.skipDuplicates
         order_id = _import_identity(tenant_oid, order_number, sheet_identity, position) if protect_duplicate else ObjectId()
+        duplicate_query = _duplicate_query(tenant_oid, order_id, order_number) if protect_duplicate else None
 
-        async def place(session):
-            if protect_duplicate and await db.transactions.find_one(
-                _duplicate_query(tenant_oid, order_id, order_number), {"_id": 1}, session=session,
+        async def place(session, *, duplicate_query=duplicate_query, row_data=row_data, order_id=order_id):
+            if duplicate_query is not None and await db.transactions.find_one(
+                duplicate_query, {"_id": 1}, session=session,
             ):
                 return None
             return await _build_imported_transaction(

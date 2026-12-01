@@ -7,7 +7,6 @@ from app.ai.agents.shopping_references import resolve_shopping_references
 from app.services import ai_chat_service
 from app.services.localization_service import evaluate_localized_reply
 
-
 TENANT = {"_id": "shop", "name": "Clothing Shop", "settings": {"languageMode": "english"}}
 
 

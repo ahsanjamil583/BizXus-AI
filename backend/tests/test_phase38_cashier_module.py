@@ -25,8 +25,8 @@ from app.services.cashier_order_service import (
 from app.services.cashier_service import DEFAULT_CASHIER_PERMISSIONS, normalize_cashier_permissions
 from app.services.order_import_service import (
     _import_identity,
-    _sheet_identity,
     _parse_rows,
+    _sheet_identity,
     import_column_guide,
     map_order_status,
     map_payment_status,
