@@ -97,9 +97,10 @@ class Phase23AgentToolLayerTests(unittest.IsolatedAsyncioTestCase):
         ):
             result = await run_customer_agent(tenant, "Black hoodie available hai?", channel="whatsapp")
 
-        self.assertIn("Restaurant", result["reply"])
-        self.assertIn("hoodie", result["reply"])
-        self.assertIn("burgers", result["reply"])
+        self.assertTrue(result["reply"].startswith("Maazrat,"))
+        self.assertIn("Burger House", result["reply"])
+        self.assertIn("hoodie nahi mila", result["reply"])
+        self.assertNotIn("burgers", result["reply"])
         self.assertFalse(result["draftOrder"])
 
     async def test_customer_agent_answers_policy_from_knowledge_base_before_catalog_fallback(self):

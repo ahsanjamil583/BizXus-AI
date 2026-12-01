@@ -1,49 +1,56 @@
-import { createContext, useContext, useCallback, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { getTenantModules } from "../services/moduleApi.js";
+import { useTenant } from "./TenantContext.jsx";
 
 const ModuleContext = createContext(null);
+const emptyList = [];
 
 export function ModuleProvider({ children }) {
-  const [enabledModules, setEnabledModules] = useState([]);
-  const [tenantModules, setTenantModules] = useState([]);
-  const [tenantPlan, setTenantPlan] = useState(null);
-  const [availablePlans, setAvailablePlans] = useState([]);
-  const [isLoadingModules, setIsLoadingModules] = useState(false);
+  const { selectedTenant } = useTenant();
+  const tenantId = selectedTenant?.id;
+  const [snapshot, setSnapshot] = useState(null);
+  const requestNumber = useRef(0);
+  const selectedId = useRef(tenantId);
+  useLayoutEffect(() => {
+    selectedId.current = tenantId;
+  }, [tenantId]);
+  const current = snapshot?.tenantId === tenantId ? snapshot : null;
 
-  const refreshTenantModules = useCallback(async (tenantId) => {
-    if (!tenantId) {
-      setTenantModules([]);
-      setEnabledModules([]);
+  const refreshTenantModules = useCallback(async (id) => {
+    if (id !== selectedId.current) return null;
+    const request = ++requestNumber.current;
+    if (!id) {
+      setSnapshot(null);
       return null;
     }
-    setIsLoadingModules(true);
+    setSnapshot(previous => ({ ...(previous?.tenantId === id ? previous : null), tenantId: id, loading: true, error: false }));
     try {
-      const data = await getTenantModules(tenantId);
-      setTenantModules(data.modules);
-      setEnabledModules(data.tenant.enabledModuleCodes || []);
-      setTenantPlan(data.tenantPlan || null);
-      setAvailablePlans(data.plans || []);
+      const data = await getTenantModules(id);
+      if (request === requestNumber.current) {
+        setSnapshot({ tenantId: id, modules: data.modules, enabled: data.tenant.enabledModuleCodes || emptyList });
+      }
       return data;
-    } finally {
-      setIsLoadingModules(false);
+    } catch (error) {
+      if (request === requestNumber.current) {
+        setSnapshot(previous => ({ ...previous, loading: false, error: true }));
+      }
+      throw error;
     }
   }, []);
 
-  const value = useMemo(
-    () => ({
-      enabledModules,
-      setEnabledModules,
-      tenantModules,
-      setTenantModules,
-      tenantPlan,
-      availablePlans,
-      isLoadingModules,
-      refreshTenantModules,
-      hasModule: (moduleCode) => enabledModules.includes(moduleCode),
-    }),
-    [enabledModules, tenantModules, tenantPlan, availablePlans, isLoadingModules, refreshTenantModules],
-  );
+  const enabledModules = current?.enabled || selectedTenant?.enabledModuleCodes || emptyList;
+  const tenantModules = current?.modules || emptyList;
+  const isLoadingModules = Boolean(tenantId && (!current || (current.loading && !current.modules)));
+  const modulesLoadFailed = Boolean(current?.error);
+  const value = useMemo(() => ({
+    enabledModules,
+    tenantModules,
+    isLoadingModules,
+    modulesLoadFailed,
+    refreshTenantModules,
+    hasModule: (code) => enabledModules.includes(code),
+  }), [enabledModules, tenantModules, isLoadingModules, modulesLoadFailed, refreshTenantModules]);
 
   return <ModuleContext.Provider value={value}>{children}</ModuleContext.Provider>;
 }

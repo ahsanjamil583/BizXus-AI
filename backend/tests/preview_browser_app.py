@@ -1,6 +1,7 @@
 """Disposable local server used only by the scoped Playwright preview tests."""
 import os
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
 from app.core.config import settings
 from app.db import mongodb
@@ -10,10 +11,14 @@ from app.db.seeders.seed_modules import seed_modules
 from app.main import create_app
 from tests.preview_fixtures import seed_preview_records
 
+_mongo_parts = urlsplit(settings.mongodb_uri)
 if (
     os.environ.get("BIZXUS_PREVIEW_BROWSER_TEST") != "1"
     or not settings.mongodb_db_name.startswith("bizxus_preview_test_")
-    or settings.mongodb_uri != "mongodb://127.0.0.1:27017"
+    or _mongo_parts.scheme != "mongodb"
+    or _mongo_parts.hostname not in {"127.0.0.1", "localhost"}
+    or _mongo_parts.username
+    or _mongo_parts.password
     or settings.app_env != "test"
 ):
     raise RuntimeError("Preview browser fixtures require an explicitly named disposable LOCAL test database.")
@@ -26,7 +31,13 @@ async def lifespan(app):
         await create_indexes()
         await seed_modules()
         await seed_business_categories()
-        await seed_preview_records(mongodb.get_database())
+        db = mongodb.get_database()
+        fixtures = await seed_preview_records(db)
+        customer = fixtures["users"]["customer"]
+        await db.customer_profiles.insert_one({
+            "userId": str(customer["_id"]), "phone": customer["phone"],
+            "createdAt": customer["createdAt"], "updatedAt": customer["updatedAt"],
+        })
         yield
     finally:
         # The Playwright teardown also cleans up if the process is forcibly stopped.

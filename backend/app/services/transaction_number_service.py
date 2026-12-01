@@ -7,7 +7,7 @@ from app.db.mongodb import get_database
 from app.services.transaction_workflow_service import TRANSACTION_TYPE_PREFIXES
 
 
-async def generate_transaction_number(tenant_id: ObjectId, transaction_type: str) -> str:
+async def generate_transaction_number(tenant_id: ObjectId, transaction_type: str, *, session=None) -> str:
     db = get_database()
     now = datetime.now(timezone.utc)
     date_key = now.strftime("%Y%m%d")
@@ -22,6 +22,7 @@ async def generate_transaction_number(tenant_id: ObjectId, transaction_type: str
         },
         upsert=True,
         return_document=ReturnDocument.AFTER,
+        **({"session": session} if session is not None else {}),
     )
 
     return f"{prefix}-{date_key}-{counter['value']:05d}"

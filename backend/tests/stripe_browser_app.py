@@ -27,7 +27,7 @@ sessions = {}
 async def create_session(provider, context):
     session_id = "cs_test_" + uuid4().hex
     session = {"id": session_id, "livemode": False, "mode": "payment", "status": "open", "payment_status": "unpaid",
-               "amount_total": stripe_checkout_service.minor_units(context.amount), "currency": context.currency.lower(),
+               "amount_total": stripe_checkout_service.minor_units(context.amount, context.currency), "currency": context.currency.lower(),
                "client_reference_id": context.order_id, "url": "https://checkout.stripe.com/c/pay/" + session_id,
                "metadata": {"tenantId": context.tenant_id, "transactionId": context.order_id, "paymentRecordId": context.reference,
                             "customerUserId": context.metadata.get("customerUserId", "guest")}}
@@ -47,9 +47,19 @@ async def lifespan(application):
         db = get_database()
         await db.tenants.update_many({}, {"$set": {"status": "active", "websiteStatus": "published"}})
         async for tenant in db.tenants.find({}):
-            await db.payment_settings.insert_one({**payment_service._default_settings(tenant["_id"]), "stripeEnabled": True})
+            await db.payment_settings.update_one(
+                {"tenantId": tenant["_id"]},
+                {"$set": {**payment_service._default_settings(tenant["_id"]), "stripeEnabled": True}},
+                upsert=True,
+            )
         customer = await db.users.find_one({"email": "preview-customer@example.com"})
-        await db.customer_profiles.insert_one({"userId": str(customer["_id"]), "fullName": "Test Customer", "phone": "+923001234567", "createdAt": datetime.now(UTC), "updatedAt": datetime.now(UTC)})
+        now = datetime.now(UTC)
+        await db.customer_profiles.update_one(
+            {"userId": str(customer["_id"])},
+            {"$set": {"fullName": "Test Customer", "phone": "+923001234567", "updatedAt": now},
+             "$setOnInsert": {"createdAt": now}},
+            upsert=True,
+        )
         tenant = await db.tenants.find_one({"slug": "preview-shop"})
         now = datetime.now(UTC)
         for number, method, fulfillment in [("UI-COD-DUE", "cod", "pending"), ("UI-COD-COMPLETED", "cod", "completed"), ("UI-LEGACY-BANK", "manual_bank", "pending")]:

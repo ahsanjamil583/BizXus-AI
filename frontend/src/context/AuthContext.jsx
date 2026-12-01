@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
+import { queryClient } from "../app/queryClient.js";
+import { businessSetupKey } from "../services/businessSetupApi.js";
 import { getBusinessMe, refreshBusinessAuth } from "../services/authApi.js";
 
 const AuthContext = createContext(null);
@@ -57,6 +59,7 @@ export function AuthProvider({ children }) {
   }, []);
 
   const clearSession = useCallback(() => {
+    queryClient.removeQueries({ queryKey: businessSetupKey });
     sessionStorage.removeItem(accessKey);
     sessionStorage.removeItem(refreshKey);
     sessionStorage.removeItem(userKey);

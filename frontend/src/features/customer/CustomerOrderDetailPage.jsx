@@ -6,7 +6,7 @@ import { CustomerPaymentInstructions } from "../../components/payments/CustomerP
 import { CodCollectionStatus } from "../../components/payments/CodCollectionStatus.jsx";
 import { getDefaultPaymentMethod } from "../../components/payments/paymentMethods.js";
 import { PaymentProofBadge, PaymentStatusBadge } from "../../components/payments/PaymentStatusBadge.jsx";
-import { getCustomerOrderReceiptLink, orderReceiptUrl, getCustomerPaymentReceiptHtml, getCustomerTransaction, reorderCustomerTransaction, resolveUploadUrl, submitCustomerPaymentProof, syncCustomerStripeCheckout } from "../../services/customerPortalApi.js";
+import { cancelCustomerChatPayment, getCustomerOrderReceiptLink, orderReceiptUrl, getCustomerPaymentReceiptHtml, getCustomerTransaction, reorderCustomerTransaction, resolveUploadUrl, submitCustomerPaymentProof, syncCustomerStripeCheckout } from "../../services/customerPortalApi.js";
 import { capitalize, formatTransactionType } from "../../utils/transaction.js";
 import { isOnlinePaymentMethod, isOtpPaymentMethod, startOnlinePayment } from "../../services/paymentRedirect.js";
 import { useCustomer } from "../../context/CustomerContext.jsx";
@@ -31,6 +31,7 @@ export function CustomerOrderDetailPage() {
   const [proofDraft, setProofDraft] = useState({ amount: "", method: "", referenceNumber: "", notes: "", proofFile: null });
   const [isSubmittingProof, setIsSubmittingProof] = useState(false);
   const [isStartingStripe, setIsStartingStripe] = useState(false);
+  const [isCancellingChatPayment, setIsCancellingChatPayment] = useState(false);
   const [isSyncingStripe, setIsSyncingStripe] = useState(false);
   const [openingReceiptId, setOpeningReceiptId] = useState("");
   const syncedReturnRef = useRef("");
@@ -96,7 +97,10 @@ export function CustomerOrderDetailPage() {
       syncStripeReturn(sessionId);
     }
     if (params.get("payment") === "stripe_cancelled") {
-      setError("Stripe payment was cancelled. You can try again or choose another payment method.");
+      setError("Stripe checkout was closed. Your existing order is retained; check or retry payment here.");
+    }
+    if (params.get("payment") === "stripe_start_failed") {
+      setError("Your order was created, but Stripe checkout could not open. Check payment status or retry payment for this same order.");
     }
     // JazzCash and Easypaisa settle server-side before redirecting here, so the order is
     // already up to date and only the confirmation still needs showing.
@@ -285,7 +289,7 @@ export function CustomerOrderDetailPage() {
   const selectedMethod = proofDraft.method || order.paymentPreference?.method || getDefaultPaymentMethod(order.paymentInstructions || {});
   const settledStatuses = ["paid", "cod", "refunded"];
   const isOnlineMethod = isOnlinePaymentMethod(selectedMethod);
-  const canPayOnline = isOnlineMethod && !settledStatuses.includes(order.paymentStatus);
+  const canPayOnline = isOnlineMethod && paymentMethods.some(method => method.code === selectedMethod) && !settledStatuses.includes(order.paymentStatus) && !["cancelled", "rejected", "refunded"].includes(order.status) && !(order.chatCheckout && order.inventoryStatus === "released");
   // A gateway confirms its own payments, so asking the customer for a reference to be
   // verified by hand only applies to the offline methods.
   const canSubmitProof = false;
@@ -314,6 +318,15 @@ export function CustomerOrderDetailPage() {
 
   return (
     <section className="space-y-6">
+      {order.chatCheckout && order.transactionType === "order" && order.status === "pending" && order.paymentPreference?.method === "stripe_test" && !["paid", "partially_paid", "refunded"].includes(order.paymentStatus) && (
+        <button type="button" className="ui-btn-secondary" disabled={isCancellingChatPayment || isStartingStripe || isSyncingStripe} onClick={async () => {
+          if (!window.confirm("Cancel this unpaid order and release its reserved stock?")) return;
+          setIsCancellingChatPayment(true); setError("");
+          try { await cancelCustomerChatPayment(order.id); setMessage("Unpaid order cancelled."); await loadOrder(); }
+          catch (err) { setError(getApiErrorMessage(err, "Unable to cancel this order. Check payment status first.")); }
+          finally { setIsCancellingChatPayment(false); }
+        }}>{isCancellingChatPayment ? "Cancelling…" : "Cancel unpaid order"}</button>
+      )}
       {otpMethod ? (
         <WalletOtpDialog
           order={order}
@@ -510,7 +523,7 @@ export function CustomerOrderDetailPage() {
                 <button
                   type="button"
                   className="ui-btn-primary mt-3"
-                  disabled={isStartingStripe}
+                  disabled={isCancellingChatPayment || isStartingStripe}
                   onClick={() => startOnlineCheckout(selectedMethod)}
                 >
                   {isStartingStripe ? "Opening payment page…" : `Pay with ${onlineMethodLabel}`}

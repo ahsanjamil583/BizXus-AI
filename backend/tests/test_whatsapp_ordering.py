@@ -16,13 +16,14 @@ from app.ai.agents.basket import DraftBasket
 from app.core.config import Settings
 from app.db import mongodb
 from app.services import whatsapp_service as whatsapp
+from tests.local_mongo import local_test_mongo_uri
 
 
 @unittest.skipUnless(os.environ.get("RUN_WHATSAPP_ORDER_TESTS") == "1", "Enable disposable local WhatsApp order tests")
 class WhatsAppOrderingTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.name = "bizxus_whatsapp_order_test_" + uuid4().hex
-        self.mongo = AsyncIOMotorClient("mongodb://127.0.0.1:27017", serverSelectionTimeoutMS=2000)
+        self.mongo = AsyncIOMotorClient(local_test_mongo_uri(), serverSelectionTimeoutMS=2000)
         self.db = self.mongo[self.name]
         self.patches = [
             patch.object(mongodb, "database", self.db),
@@ -347,6 +348,7 @@ class WhatsAppOrderingTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(payment_service, "settings", config),
             patch.object(providers, "settings", config),
+            patch.object(stripe_checkout_service, "settings", config),
             patch.object(stripe_checkout_service, "create_checkout", side_effect=checkout),
         ):
             await self.ready_checkout()

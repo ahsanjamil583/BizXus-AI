@@ -21,6 +21,7 @@ else - no code, no data migration, no change to the web client.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
 import httpx
@@ -40,6 +41,61 @@ from app.integrations.payments.provider_base import (
 )
 
 WALLET_PROVIDERS = ("jazzcash", "easypaisa")
+
+# Currencies Stripe settles/charges in whole units (no *100 minor-unit multiplier).
+STRIPE_ZERO_DECIMAL_CURRENCIES = frozenset(
+    {"BIF", "CLP", "DJF", "GNF", "JPY", "KMF", "KRW", "MGA", "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF"}
+)
+
+# Stripe's published minimum charge amounts when the order currency IS the account's
+# direct settlement currency (without FX conversion). Non-settlement currencies like PKR
+# depend on the merchant's Stripe account currency and live FX rate, so they are NOT
+# hardcoded here unless explicitly configured via STRIPE_MINIMUM_AMOUNTS.
+PUBLISHED_STRIPE_SETTLEMENT_MINIMUMS: dict[str, float] = {
+    "AED": 2.00,
+    "AUD": 0.50,
+    "CAD": 0.50,
+    "CHF": 0.50,
+    "EUR": 0.50,
+    "GBP": 0.30,
+    "HKD": 4.00,
+    "JPY": 50.0,
+    "MXN": 10.0,
+    "MYR": 2.00,
+    "NZD": 0.50,
+    "SGD": 0.50,
+    "USD": 0.50,
+}
+
+
+def stripe_minor_units(amount: Any, currency: str = "PKR") -> int:
+    try:
+        value = Decimal(str(amount))
+        if not value.is_finite() or value <= 0:
+            raise ValueError
+        code = str(currency or "PKR").strip().upper()
+        multiplier = Decimal("1") if code in STRIPE_ZERO_DECIMAL_CURRENCIES else Decimal("100")
+        result = int((value * multiplier).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        if result <= 0:
+            raise ValueError
+        return result
+    except (ValueError, InvalidOperation, TypeError) as exc:
+        raise ValueError("Invalid payment amount.") from exc
+
+
+def configured_stripe_minimum(currency: str | None) -> float | None:
+    """Return a reliable minimum charge amount for ``currency`` when known, else ``None``."""
+    code = str(currency or "").strip().upper()
+    if not code:
+        return None
+    overrides = getattr(settings, "stripe_minimum_amounts", None) or {}
+    if code in overrides:
+        try:
+            value = float(overrides[code])
+            return value if value > 0 else None
+        except (TypeError, ValueError):
+            return None
+    return PUBLISHED_STRIPE_SETTLEMENT_MINIMUMS.get(code)
 
 
 class WalletRedirectProvider(BasePaymentProvider):
@@ -225,7 +281,9 @@ class StripeProvider(BasePaymentProvider):
         return settings.stripe_test_ready
 
     def descriptor(self) -> dict[str, Any]:
-        return {
+        currency_code = settings.stripe_currency.upper()
+        minimum_amount = configured_stripe_minimum(currency_code)
+        data = {
             **super().descriptor(),
             "description": (
                 "Pay online by card through Stripe Checkout. You will be returned here once "
@@ -234,19 +292,24 @@ class StripeProvider(BasePaymentProvider):
             "requiresOwnerApproval": False,
             "isOnline": True,
             "testCard": "4242 4242 4242 4242" if self.mode() == "test" else "",
+            "currency": currency_code,
         }
+        if minimum_amount is not None:
+            data["minimumAmount"] = minimum_amount
+        return data
 
     async def create_session(self, context: PaymentContext) -> dict[str, Any]:
         if not settings.stripe_test_ready:
             raise PaymentProviderError("Stripe test mode is not configured.")
 
+        charge_currency = (context.currency or settings.stripe_currency).strip().lower()
+        unit_amount = stripe_minor_units(context.amount, charge_currency)
         payload = {
             "mode": "payment",
             "payment_method_types[0]": "card",
             "success_url": context.success_url,
             "cancel_url": context.cancel_url,
             "client_reference_id": context.order_id,
-            "customer_email": context.customer_email,
             "metadata[tenantId]": context.tenant_id,
             "metadata[transactionId]": context.order_id,
             "metadata[paymentRecordId]": context.reference,
@@ -258,11 +321,14 @@ class StripeProvider(BasePaymentProvider):
             # The order's currency, carried on the context, not whatever STRIPE_CURRENCY
             # happens to be. Hardcoding the setting charged a tenant trading in one
             # currency as if they traded in another.
-            "line_items[0][price_data][currency]": (context.currency or settings.stripe_currency).lower(),
+            "line_items[0][price_data][currency]": charge_currency,
             "line_items[0][price_data][product_data][name]": f"{context.order_number or 'BizXusAI order'} payment",
-            "line_items[0][price_data][unit_amount]": str(max(1, int(round(context.amount * 100)))),
+            "line_items[0][price_data][unit_amount]": str(unit_amount),
             "line_items[0][quantity]": "1",
         }
+        customer_email = str(context.customer_email or "").strip()
+        if customer_email:
+            payload["customer_email"] = customer_email
         try:
             async with httpx.AsyncClient(timeout=20) as client:
                 response = await client.post(
@@ -275,11 +341,27 @@ class StripeProvider(BasePaymentProvider):
             raise PaymentProviderError("Unable to create Stripe checkout session. Please try again.") from exc
 
         if response.status_code >= 400:
+            err_code = ""
+            err_param = ""
+            message = ""
             try:
-                message = response.json().get("error", {}).get("message")
+                err_obj = response.json().get("error") or {}
+                message = str(err_obj.get("message") or "")
+                err_code = str(err_obj.get("code") or "")
+                err_param = str(err_obj.get("param") or "")
             except Exception:
-                message = ""
-            raise PaymentProviderError(message or "Unable to create Stripe checkout session.")
+                pass
+            lowered = message.lower()
+            if not err_code and ("must be at least" in lowered or "minimum" in lowered or "too small" in lowered):
+                err_code = "amount_too_small"
+            permanent = (400 <= response.status_code < 500) and response.status_code not in {408, 429}
+            raise PaymentProviderError(
+                message or "Unable to create Stripe checkout session.",
+                permanent=permanent,
+                code=err_code,
+                status_code=response.status_code,
+                param=err_param,
+            )
 
         session = response.json()
         if session.get("livemode") is not False:

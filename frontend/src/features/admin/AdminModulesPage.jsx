@@ -17,17 +17,7 @@ const emptyModule = {
   apiPrefix: "",
   aiToolsText: "",
   configSchemaText: "{}",
-  availabilityText: "{\"includedPlans\": [\"starter\", \"growth\", \"scale\"]}",
-  usageLimitsText: "{}",
 };
-
-function planLabel(planCode) {
-  return { starter: "Basic", growth: "AI Ordering", scale: "Full Agent" }[planCode] || "Basic";
-}
-
-function planListLabel(planCodes = []) {
-  return planCodes.map(planLabel).join(", ");
-}
 
 export function AdminModulesPage() {
   const [modules, setModules] = useState([]);
@@ -83,8 +73,6 @@ export function AdminModulesPage() {
       apiPrefix: values.apiPrefix,
       aiTools: parseCsv(values.aiToolsText),
       configSchema: parseJson(values.configSchemaText, "Config schema"),
-      availability: parseJson(values.availabilityText, "Availability"),
-      usageLimits: parseJson(values.usageLimitsText, "Usage limits"),
     };
   }
 
@@ -102,8 +90,6 @@ export function AdminModulesPage() {
       apiPrefix: module.apiPrefix || "",
       aiToolsText: (module.aiTools || []).join(", "),
       configSchemaText: JSON.stringify(module.configSchema || {}, null, 2),
-      availabilityText: JSON.stringify(module.availability || {}, null, 2),
-      usageLimitsText: JSON.stringify(module.usageLimits || {}, null, 2),
     });
   }
 
@@ -144,7 +130,7 @@ export function AdminModulesPage() {
         eyebrow="Configuration"
         title="Modules"
         icon={SquareStack}
-        description="Modules are the platform's capabilities. Each one declares which plans include it, what it depends on, and the limits that apply."
+        description="Manage the platform's modules, dependencies, and global availability."
         stats={[
           { label: "Modules", value: modules.length, hint: "In the catalog", icon: SquareStack },
           { label: "Active", value: activeModules, hint: "Businesses can enable these", icon: CheckCircle2, tone: "approve" },
@@ -201,12 +187,6 @@ export function AdminModulesPage() {
               <Field label="Config schema" hint="JSON shape of the settings this module stores.">
                 <textarea className="form-input min-h-20 font-mono text-xs" value={formValues.configSchemaText} onChange={(event) => setFormValues((current) => ({ ...current, configSchemaText: event.target.value }))} />
               </Field>
-              <Field label="Availability" hint='JSON naming the plans that include this module, e.g. { "includedPlans": ["growth"] }.'>
-                <textarea className="form-input min-h-20 font-mono text-xs" value={formValues.availabilityText} onChange={(event) => setFormValues((current) => ({ ...current, availabilityText: event.target.value }))} />
-              </Field>
-              <Field label="Usage limits" hint='JSON of caps, e.g. { "ordersPerMonth": 100 }.'>
-                <textarea className="form-input min-h-20 font-mono text-xs" value={formValues.usageLimitsText} onChange={(event) => setFormValues((current) => ({ ...current, usageLimitsText: event.target.value }))} />
-              </Field>
             </div>
           </details>
 
@@ -240,11 +220,8 @@ export function AdminModulesPage() {
                   <div className="mt-1 text-xs text-subtle">{module.code}{module.category ? ` · ${module.category}` : ""}</div>
                   <p className="mt-2 text-sm leading-6 text-muted">{module.description || "No description."}</p>
                   <p className="mt-3 text-xs text-muted">
-                    <span className="font-bold text-ink">In plans:</span>{" "}
-                    {planListLabel(module.availability?.includedPlans || []) || "Basic, AI Ordering, Full Agent"}
-                    {" · "}
-                    <span className="font-bold text-ink">Used by</span> {module.enabledTenantCount || 0}{" "}
-                    {module.enabledTenantCount === 1 ? "business" : "businesses"}
+                    <span className="font-bold text-ink">{module.enabledTenantCount || 0}</span>{" "}
+                    {module.enabledTenantCount === 1 ? "business" : "businesses"} enabled this module.
                   </p>
                 </div>
                 <button className="ui-btn-secondary shrink-0 !py-2 !text-sm" onClick={() => loadForEdit(module)} type="button">

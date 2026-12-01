@@ -27,7 +27,12 @@ async def lifespan(application):
             await db.payment_settings.insert_one({**_default_settings(tenant["_id"]), "stripeEnabled": True})
         customer = await db.users.find_one({"email": "preview-customer@example.com"})
         now = datetime.now(UTC)
-        await db.customer_profiles.insert_one({"userId": str(customer["_id"]), "phone": "+923001234567", "createdAt": now, "updatedAt": now})
+        await db.customer_profiles.update_one(
+            {"userId": str(customer["_id"])},
+            {"$set": {"phone": "+923001234567", "updatedAt": now},
+             "$setOnInsert": {"createdAt": now}},
+            upsert=True,
+        )
         # Keep demonstration orders from sending real email/WhatsApp notifications.
         with patch("app.services.order_message_service.notify_order_placed", new=AsyncMock()), patch("app.services.order_message_service.notify_payment_confirmed", new=AsyncMock()):
             yield

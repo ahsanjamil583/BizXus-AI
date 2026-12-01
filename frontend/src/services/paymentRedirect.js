@@ -1,4 +1,5 @@
 import { createCustomerStripeCheckout, startGatewayCheckout } from "./customerPortalApi.js";
+import { stripeHostedUrl } from "../utils/chatPayment.js";
 
 // Methods that are settled by a provider rather than by the business later. Kept here so
 // the cart and the order page agree on what "online" means.
@@ -77,7 +78,7 @@ export async function startOnlinePayment(orderId, method, methodDetails = null) 
   if (method === "stripe_test") {
     const session = await createCustomerStripeCheckout(orderId, {});
     if (!session?.checkoutUrl) throw new Error("Stripe did not return a checkout URL.");
-    window.location.assign(session.checkoutUrl);
+    window.location.assign(stripeHostedUrl(session.checkoutUrl));
     return { handled: true };
   }
 

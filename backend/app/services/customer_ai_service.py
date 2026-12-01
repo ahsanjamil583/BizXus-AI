@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
 
+from app.core.module_guard import ensure_tenant_module_enabled
 from app.core.object_ids import parse_object_id, serialize_document
 from app.db.mongodb import get_database
 from app.services.customer_portal_common_service import get_customer_profile_and_user, get_marketplace_tenant_or_404
@@ -105,8 +106,7 @@ async def _load_conversation_messages(conversation_id) -> list[dict]:
 
 async def get_customer_chat_state(slug: str, current_user: dict) -> dict:
     tenant = await get_marketplace_tenant_or_404(slug)
-    if "ai_chat" not in tenant.get("enabledModuleCodes", []):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="AI chat is disabled for this business.")
+    await ensure_tenant_module_enabled(tenant["_id"], "ai_chat")
 
     conversation = await _get_or_create_customer_conversation(tenant, current_user)
     messages = await _load_conversation_messages(conversation["_id"])
@@ -122,8 +122,7 @@ async def send_customer_chat_message(slug: str, message_text: str, current_user:
     db = get_database()
     await get_customer_profile_and_user(current_user)
     tenant = await get_marketplace_tenant_or_404(slug)
-    if "ai_chat" not in tenant.get("enabledModuleCodes", []):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="AI chat is disabled for this business.")
+    await ensure_tenant_module_enabled(tenant["_id"], "ai_chat")
 
     conversation = await _get_or_create_customer_conversation(tenant, current_user)
     await _save_message(conversation, tenant["_id"], "customer", message_text, intent="order_request", confidence=1.0)

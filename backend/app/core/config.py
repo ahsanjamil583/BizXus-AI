@@ -1,3 +1,4 @@
+import json
 import logging
 import secrets
 from functools import lru_cache
@@ -132,6 +133,23 @@ class Settings(BaseSettings):
     stripe_currency: str = "pkr"
     stripe_success_path: str = "/customer/orders/{orderId}?payment=stripe_success"
     stripe_cancel_path: str = "/customer/orders/{orderId}?payment=stripe_cancelled"
+    stripe_unpaid_reservation_minutes: int = Field(default=30, ge=1, le=1440)
+    stripe_reconciliation_enabled: bool = True
+    stripe_reconciliation_interval_seconds: int = Field(default=60, ge=5, le=3600)
+    stripe_minimum_amounts: Annotated[dict[str, float], NoDecode] = Field(default_factory=dict)
+
+    @field_validator("stripe_minimum_amounts", mode="before")
+    @classmethod
+    def parse_stripe_minimum_amounts(cls, value):
+        if value is None or value == "":
+            return {}
+        if isinstance(value, str):
+            parsed = json.loads(value)
+        else:
+            parsed = value
+        if not isinstance(parsed, dict):
+            raise ValueError("STRIPE_MINIMUM_AMOUNTS must be a JSON object mapping currency codes to numbers.")
+        return {str(k).strip().upper(): float(v) for k, v in parsed.items() if str(k).strip()}
 
     @field_validator("stripe_secret_key")
     @classmethod

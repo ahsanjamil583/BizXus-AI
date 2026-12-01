@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from app.services.shopping_context_service import ShoppingContext
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -63,6 +65,7 @@ class AgentRunState:
     localizationEval: dict[str, Any] = field(default_factory=dict)
     toolEvents: list[AgentToolEvent] = field(default_factory=list)
     meta: dict[str, Any] = field(default_factory=dict)
+    shoppingContext: ShoppingContext | None = None
 
     def add_event(
         self,

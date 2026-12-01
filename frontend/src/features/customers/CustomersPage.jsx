@@ -24,6 +24,8 @@ import {
 import { AnimatePresence, motion } from "framer-motion";
 import { BusinessSetupRequired, OWNER_IMAGES } from "../dashboard/ownerUi.jsx";
 
+import { CustomFieldValues } from "../../components/dynamic/CustomFieldValues.jsx";
+import { DynamicForm } from "../../components/dynamic/DynamicForm.jsx";
 import { useModules } from "../../context/ModuleContext.jsx";
 import { useTenant } from "../../context/TenantContext.jsx";
 import { getCustomFields } from "../../services/customFieldApi.js";
@@ -34,8 +36,8 @@ import {
   getCustomers,
   updateCustomer,
 } from "../../services/customerApi.js";
-import { formatApiError } from "../../utils/apiErrors.js";
-import { getApiErrorMessage } from "../../services/apiError.js";
+import { formatDisplayValue } from "../../utils/displaySafety.js";
+import { getApiErrorMessage, getCustomFieldErrors } from "../../services/apiError.js";
 
 const emptyForm = {
   type: "customer",
@@ -58,6 +60,10 @@ const segmentLabels = {
 
 export function CustomersPage() {
   const { selectedTenant } = useTenant();
+  return <TenantCustomersPage key={selectedTenant?.id} selectedTenant={selectedTenant} />;
+}
+
+function TenantCustomersPage({ selectedTenant }) {
   const { hasModule, isLoadingModules } = useModules();
   const customersModuleEnabled = hasModule("customers");
 
@@ -66,6 +72,14 @@ export function CustomersPage() {
   const [insights, setInsights] = useState(null);
   const [availableTags, setAvailableTags] = useState([]);
   const [fields, setFields] = useState([]);
+  const [fieldLoadError, setFieldLoadError] = useState("");
+  const [fieldsLoading, setFieldsLoading] = useState(true);
+  const [fieldRequest, setFieldRequest] = useState(0);
+  const [customValues, setCustomValues] = useState({});
+  const [customErrors, setCustomErrors] = useState([]);
+  const [formError, setFormError] = useState("");
+  const formFields = fields.filter((field) => field.showInForm !== false);
+  const tableFields = fields.filter((field) => field.showInTable);
   const [form, setForm] = useState(emptyForm);
   const [editingCustomer, setEditingCustomer] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -85,11 +99,26 @@ export function CustomersPage() {
     if (selectedTenant?.id && customersModuleEnabled) {
       refreshCustomers();
       getCustomerInsights(selectedTenant.id).then(setInsights).catch(() => setInsights(null));
-      getCustomFields(selectedTenant.id, { moduleCode: "customers", entityType: "customer" })
-        .then((data) => setFields(data.filter((f) => f.isActive)))
-        .catch(() => setFields([]));
     }
   }, [selectedTenant?.id, statusFilter, segmentFilter, tagFilter, customersModuleEnabled]);
+
+  useEffect(() => {
+    if (!selectedTenant?.id || !customersModuleEnabled) return;
+    let current = true;
+    setFieldsLoading(true);
+    setFieldLoadError("");
+    getCustomFields(selectedTenant.id, { moduleCode: "customers", entityType: "customer" })
+      .then((data) => {
+        if (current) setFields(data.filter((field) => field.isActive !== false));
+      })
+      .catch((error) => {
+        if (current) setFieldLoadError(getApiErrorMessage(error, "Unable to load customer custom fields."));
+      })
+      .finally(() => {
+        if (current) setFieldsLoading(false);
+      });
+    return () => { current = false; };
+  }, [selectedTenant?.id, customersModuleEnabled, fieldRequest]);
 
   async function refreshCustomers(nextSearch = search) {
     if (!selectedTenant?.id) return;
@@ -122,11 +151,26 @@ export function CustomersPage() {
 
   function resetForm() {
     setForm(emptyForm);
+    setCustomValues({});
+    setCustomErrors([]);
+    setFormError("");
     setEditingCustomer(null);
     setModalOpen(false);
   }
 
+  function openAddModal() {
+    resetForm();
+    setFieldsLoading(true);
+    setFieldRequest((value) => value + 1);
+    setModalOpen(true);
+  }
+
   function openEditModal(customer) {
+    setFieldsLoading(true);
+    setFieldRequest((value) => value + 1);
+    setCustomValues(customer.customFields || {});
+    setCustomErrors([]);
+    setFormError("");
     setEditingCustomer(customer);
     setForm({
       type: customer.type || "customer",
@@ -143,8 +187,11 @@ export function CustomersPage() {
 
   async function submit(event) {
     event.preventDefault();
+    if (fieldsLoading || fieldLoadError || isSaving) return;
     setServerError("");
     setServerMessage("");
+    setFormError("");
+    setCustomErrors([]);
     setIsSaving(true);
 
     const payload = {
@@ -153,11 +200,17 @@ export function CustomersPage() {
       phone: form.phone.trim(),
       email: form.email.trim() || undefined,
       address: {
+        ...editingCustomer?.address,
         line1: form.addressLine1.trim(),
         city: form.city.trim(),
       },
       tags: form.tagsText.split(",").map((t) => t.trim()).filter(Boolean),
       status: form.status,
+      customFields: Object.fromEntries(
+        formFields.filter(({ key }) => Object.hasOwn(customValues, key)
+          && !Object.is(customValues[key], editingCustomer?.customFields?.[key]))
+          .map(({ key }) => [key, customValues[key]]),
+      ),
     };
 
     try {
@@ -173,7 +226,9 @@ export function CustomersPage() {
       await refreshCustomers();
       getCustomerInsights(selectedTenant.id).then(setInsights).catch(() => {});
     } catch (err) {
-      setServerError(getApiErrorMessage(err, "Unable to save customer."));
+      const errors = getCustomFieldErrors(err);
+      setCustomErrors(errors);
+      setFormError(errors.length ? "Check the highlighted custom fields." : getApiErrorMessage(err, "Unable to save customer."));
     } finally {
       setIsSaving(false);
     }
@@ -191,6 +246,35 @@ export function CustomersPage() {
       setServerError(getApiErrorMessage(err, "Failed to delete customer."));
     }
   }
+
+  const summary = useMemo(() => insights?.summary || {}, [insights?.summary]);
+
+  const segmentCounts = useMemo(() => {
+    let vip = 0;
+    let repeat = 0;
+    let newClients = 0;
+    let inactive = 0;
+    let calculatedSpent = 0;
+    const list = Array.isArray(customers) ? customers : [];
+    list.forEach((c) => {
+      const isVip = (c.segments || []).includes("high_value") || (c.tags || []).includes("vip");
+      const isRepeat = (c.segments || []).includes("repeat") || (c.stats?.totalTransactions > 1);
+      const isNew = (c.segments || []).includes("new") || (c.stats?.totalTransactions <= 1);
+      if (isVip) vip++;
+      if (isRepeat) repeat++;
+      if (isNew) newClients++;
+      if (c.status === "inactive") inactive++;
+      calculatedSpent += Number(c.stats?.totalSpent || 0);
+    });
+    return {
+      all: list.length,
+      high_value: summary.highValueCustomers ?? vip,
+      repeat: summary.repeatCustomers ?? repeat,
+      new: newClients,
+      inactive,
+      totalSpent: calculatedSpent,
+    };
+  }, [customers, summary]);
 
   if (!selectedTenant) {
     return (
@@ -225,35 +309,6 @@ export function CustomersPage() {
       </div>
     );
   }
-
-  const summary = insights?.summary || {};
-
-  const segmentCounts = useMemo(() => {
-    let vip = 0;
-    let repeat = 0;
-    let newClients = 0;
-    let inactive = 0;
-    let calculatedSpent = 0;
-    const list = Array.isArray(customers) ? customers : [];
-    list.forEach((c) => {
-      const isVip = (c.segments || []).includes("high_value") || (c.tags || []).includes("vip");
-      const isRepeat = (c.segments || []).includes("repeat") || (c.stats?.totalTransactions > 1);
-      const isNew = (c.segments || []).includes("new") || (c.stats?.totalTransactions <= 1);
-      if (isVip) vip++;
-      if (isRepeat) repeat++;
-      if (isNew) newClients++;
-      if (c.status === "inactive") inactive++;
-      calculatedSpent += Number(c.stats?.totalSpent || 0);
-    });
-    return {
-      all: list.length,
-      high_value: summary.highValueCustomers ?? vip,
-      repeat: summary.repeatCustomers ?? repeat,
-      new: newClients,
-      inactive,
-      totalSpent: calculatedSpent,
-    };
-  }, [customers, summary]);
 
   const totalRegisteredCount = summary.totalCustomers ?? meta.total ?? (Array.isArray(customers) ? customers.length : 0);
   const repeatRegisteredCount = summary.repeatCustomers ?? segmentCounts.repeat;
@@ -330,10 +385,7 @@ export function CustomersPage() {
               whileHover={{ scale: 1.03 }}
               whileTap={{ scale: 0.97 }}
               type="button"
-              onClick={() => {
-                resetForm();
-                setModalOpen(true);
-              }}
+              onClick={openAddModal}
               className="inline-flex items-center gap-2 rounded-xl bg-white px-5 py-3 text-xs sm:text-sm font-extrabold text-slate-900 shadow-lg hover:bg-slate-100 transition"
             >
               <Plus size={16} /> Add New Customer
@@ -521,10 +573,7 @@ export function CustomersPage() {
           </p>
           <button
             type="button"
-            onClick={() => {
-              resetForm();
-              setModalOpen(true);
-            }}
+            onClick={openAddModal}
             className="mt-4 inline-flex items-center gap-2 rounded-xl bg-brand hover:bg-brand-hover px-4 py-2 text-xs font-bold text-white shadow-sm transition"
           >
             <Plus size={15} /> Add Customer
@@ -542,6 +591,9 @@ export function CustomersPage() {
                   <th className="py-3 px-4">Email & Location</th>
                   <th className="py-3 px-4">Orders & Lifetime Spend</th>
                   <th className="py-3 px-4">Segment / Tags</th>
+                  {tableFields.map((field) => (
+                    <th key={field.id} scope="col" className="py-3 px-4 min-w-32">{field.label}</th>
+                  ))}
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
@@ -628,6 +680,11 @@ export function CustomersPage() {
                           ))}
                         </div>
                       </td>
+                      {tableFields.map((field) => (
+                        <td key={field.id} className="py-3 px-4 text-xs text-muted break-words">
+                          {formatDisplayValue(customer.customFields?.[field.key])}
+                        </td>
+                      ))}
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-1">
                           <Link
@@ -719,6 +776,14 @@ export function CustomersPage() {
                     </div>
                   </div>
 
+                  {tableFields.length ? (
+                    <div className="mt-3">
+                      <CustomFieldValues compact entries={tableFields.map(({ key, label }) => ({
+                        key, label, value: customer.customFields?.[key],
+                      }))} />
+                    </div>
+                  ) : null}
+
                   {/* Tags slot */}
                   <div className="mt-3 min-h-[24px] flex items-center">
                     {(customer.tags || []).length ? (
@@ -803,7 +868,7 @@ export function CustomersPage() {
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="w-full max-w-lg rounded-3xl bg-white shadow-2xl overflow-hidden"
+              className="max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto rounded-3xl bg-white shadow-2xl"
             >
               <div className="flex items-center justify-between border-b border-line px-6 py-4 bg-surface">
                 <div>
@@ -822,6 +887,7 @@ export function CustomersPage() {
               </div>
 
               <form onSubmit={submit} className="p-6 space-y-4">
+                {formError ? <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{formError}</p> : null}
                 <div>
                   <label className="text-xs font-bold text-ink">Full Name *</label>
                   <input
@@ -889,6 +955,22 @@ export function CustomersPage() {
                   />
                 </div>
 
+                {fieldsLoading ? <p role="status" className="text-sm text-muted">Loading custom fields…</p> : null}
+                {fieldLoadError ? (
+                  <div className="flex flex-wrap items-center gap-2 text-sm text-red-700" role="alert">
+                    {fieldLoadError}
+                    <button type="button" className="font-semibold underline" onClick={() => setFieldRequest((value) => value + 1)}>
+                      Try again
+                    </button>
+                  </div>
+                ) : null}
+                {!fieldsLoading && !fieldLoadError && formFields.length ? (
+                  <section className="space-y-3 border-t border-line pt-4" aria-labelledby="custom-customer-fields">
+                    <h4 id="custom-customer-fields" className="text-sm font-bold text-ink">Custom fields</h4>
+                    <DynamicForm fields={formFields} values={customValues} onChange={setCustomValues} errors={customErrors} />
+                  </section>
+                ) : null}
+
                 <div className="pt-4 border-t border-line flex items-center justify-between">
                   <button
                     type="button"
@@ -900,7 +982,7 @@ export function CustomersPage() {
 
                   <button
                     type="submit"
-                    disabled={isSaving}
+                    disabled={isSaving || fieldsLoading || Boolean(fieldLoadError)}
                     className="rounded-xl bg-brand px-5 py-2 text-xs font-bold text-white shadow-sm hover:bg-brand-hover transition disabled:opacity-50"
                   >
                     {isSaving ? "Saving..." : editingCustomer ? "Update Customer" : "Save Customer"}

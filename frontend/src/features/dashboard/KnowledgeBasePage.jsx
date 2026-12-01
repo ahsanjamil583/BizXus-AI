@@ -26,6 +26,7 @@ import {
 import { useModules } from "../../context/ModuleContext.jsx";
 import { useTenant } from "../../context/TenantContext.jsx";
 import {
+  classifyKnowledgeDocuments,
   createKnowledgeText,
   deleteKnowledgeDocument,
   getKnowledgeDocument,
@@ -54,6 +55,32 @@ function isOwnerDocument(document) {
   return ["owner_text", "owner_upload"].includes(document?.sourceType);
 }
 
+function resolveVisibilityStatus(document) {
+  if (document?.visibilityStatus) return document.visibilityStatus;
+  if (document?.sourceType === "tenant_profile") return document?.isActive ? "customer" : "inactive";
+  if (document?.sourceType === "item") return "catalog";
+  if (document?.audience === "customer") return "customer";
+  if (document?.audience === "private") return "private";
+  return "unclassified";
+}
+
+function visibilityBadge(document) {
+  const status = resolveVisibilityStatus(document);
+  if (status === "customer") {
+    return { label: "Customer-visible", className: "bg-sky-50 text-sky-700 ring-1 ring-sky-200" };
+  }
+  if (status === "private") {
+    return { label: "Private (Owner only)", className: "bg-slate-100 text-slate-700 ring-1 ring-slate-200" };
+  }
+  if (status === "unclassified") {
+    return { label: "Unclassified (Hidden)", className: "bg-amber-50 text-amber-800 ring-1 ring-amber-200" };
+  }
+  if (status === "catalog") {
+    return { label: "Catalog sync", className: "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200" };
+  }
+  return { label: "Inactive", className: "bg-slate-100 text-slate-500" };
+}
+
 function normalizeTagsInput(value) {
   return String(value || "")
     .split(",")
@@ -68,6 +95,7 @@ export function KnowledgeBasePage() {
   const [meta, setMeta] = useState({});
   const [search, setSearch] = useState("");
   const [sourceType, setSourceType] = useState("");
+  const [visibilityFilter, setVisibilityFilter] = useState("");
   const [selectedDocumentId, setSelectedDocumentId] = useState("");
   const [selectedDocument, setSelectedDocument] = useState(null);
   const [error, setError] = useState("");
@@ -76,11 +104,12 @@ export function KnowledgeBasePage() {
   const [isSavingText, setIsSavingText] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
+  const [isClassifying, setIsClassifying] = useState(false);
   const [isReindexing, setIsReindexing] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
-  const [textForm, setTextForm] = useState({ title: "", tags: "", content: "", isActive: true });
-  const [uploadForm, setUploadForm] = useState({ title: "", tags: "", isActive: true, file: null });
-  const [editForm, setEditForm] = useState({ title: "", tags: "", content: "", isActive: true });
+  const [textForm, setTextForm] = useState({ title: "", tags: "", content: "", isActive: true, audience: "private" });
+  const [uploadForm, setUploadForm] = useState({ title: "", tags: "", isActive: true, audience: "private", file: null });
+  const [editForm, setEditForm] = useState({ title: "", tags: "", content: "", isActive: true, audience: null });
   const [testForm, setTestForm] = useState({ question: "" });
   const [testResult, setTestResult] = useState(null);
 
@@ -118,6 +147,7 @@ export function KnowledgeBasePage() {
       const data = await getKnowledgeDocuments(selectedTenant.id, {
         search,
         sourceType: sourceType || undefined,
+        visibility: visibilityFilter || undefined,
         page: 1,
         limit: 50,
       });
@@ -136,7 +166,7 @@ export function KnowledgeBasePage() {
   useEffect(() => {
     loadDocuments("").catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedTenant?.id, aiEnabled, sourceType]);
+  }, [selectedTenant?.id, aiEnabled, sourceType, visibilityFilter]);
 
   useEffect(() => {
     const timeoutId = window.setTimeout(() => {
@@ -161,6 +191,7 @@ export function KnowledgeBasePage() {
           tags: (document.tags || []).join(", "),
           content: document.content || "",
           isActive: Boolean(document.isActive),
+          audience: document.audience || null,
         });
       } catch (requestError) {
         setError(getApiErrorMessage(requestError, "Unable to load knowledge document."));
@@ -182,8 +213,9 @@ export function KnowledgeBasePage() {
         moduleCode: "ai_chat",
         tags: normalizeTagsInput(textForm.tags),
         isActive: textForm.isActive,
+        audience: textForm.audience || "private",
       });
-      setTextForm({ title: "", tags: "", content: "", isActive: true });
+      setTextForm({ title: "", tags: "", content: "", isActive: true, audience: "private" });
       setShowAddDrawer(false);
       setNotice("Text knowledge saved and indexed into AI assistant successfully.");
       await loadDocuments(data.document?.id || "");
@@ -211,8 +243,9 @@ export function KnowledgeBasePage() {
         moduleCode: "ai_chat",
         tags: uploadForm.tags,
         isActive: uploadForm.isActive,
+        audience: uploadForm.audience || "private",
       });
-      setUploadForm({ title: "", tags: "", isActive: true, file: null });
+      setUploadForm({ title: "", tags: "", isActive: true, audience: "private", file: null });
       setShowAddDrawer(false);
       const fileInput = document.getElementById("knowledge-upload-file");
       if (fileInput) fileInput.value = "";
@@ -222,6 +255,31 @@ export function KnowledgeBasePage() {
       setError(getApiErrorMessage(requestError, "Unable to upload knowledge document."));
     } finally {
       setIsUploading(false);
+    }
+  }
+
+  async function handleClassifyDocument(documentId, audience) {
+    if (!selectedTenant || !documentId) return;
+    setIsClassifying(true);
+    setError("");
+    setNotice("");
+    try {
+      const data = await classifyKnowledgeDocuments(selectedTenant.id, [{ documentId, audience }]);
+      const updated = data.documents?.[0];
+      if (updated && selectedDocument?.id === updated.id) {
+        setSelectedDocument(updated);
+        setEditForm((prev) => ({ ...prev, audience: updated.audience || audience }));
+      }
+      setNotice(
+        audience === "customer"
+          ? "Document marked customer-visible and indexed for customer AI."
+          : "Document marked private (owner only) and excluded from customer AI.",
+      );
+      await loadDocuments(updated?.id || documentId);
+    } catch (requestError) {
+      setError(getApiErrorMessage(requestError, "Unable to update knowledge visibility."));
+    } finally {
+      setIsClassifying(false);
     }
   }
 
@@ -238,6 +296,7 @@ export function KnowledgeBasePage() {
         moduleCode: selectedDocument.moduleCode || "ai_chat",
         tags: normalizeTagsInput(editForm.tags),
         isActive: editForm.isActive,
+        ...(editForm.audience ? { audience: editForm.audience } : {}),
       });
       setSelectedDocument(data.document);
       setNotice("Knowledge document updated and reindexed successfully.");
@@ -572,15 +631,26 @@ export function KnowledgeBasePage() {
                 </label>
 
                 <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
-                  <label className="flex items-center gap-2 text-sm font-medium text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={textForm.isActive}
-                      onChange={(e) => setTextForm((prev) => ({ ...prev, isActive: e.target.checked }))}
-                      className="h-4 w-4 rounded border-line text-brand focus:ring-brand"
-                    />
-                    <span>Active in AI assistant responses</span>
-                  </label>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="flex items-center gap-2 text-sm font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={textForm.isActive}
+                        onChange={(e) => setTextForm((prev) => ({ ...prev, isActive: e.target.checked }))}
+                        className="h-4 w-4 rounded border-line text-brand focus:ring-brand"
+                      />
+                      <span>Active in AI assistant responses</span>
+                    </label>
+                    <label className="flex items-center gap-2 text-sm font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={textForm.audience === "customer"}
+                        onChange={(e) => setTextForm((prev) => ({ ...prev, audience: e.target.checked ? "customer" : "private" }))}
+                        className="h-4 w-4 rounded border-line text-brand focus:ring-brand"
+                      />
+                      <span>Customer-visible (public FAQ/policy)</span>
+                    </label>
+                  </div>
 
                   <button
                     type="submit"
@@ -672,15 +742,26 @@ export function KnowledgeBasePage() {
                 </label>
 
                 <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
-                  <label className="flex items-center gap-2 text-sm font-medium text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={uploadForm.isActive}
-                      onChange={(e) => setUploadForm((prev) => ({ ...prev, isActive: e.target.checked }))}
-                      className="h-4 w-4 rounded border-line text-brand focus:ring-brand"
-                    />
-                    <span>Active in AI assistant responses</span>
-                  </label>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="flex items-center gap-2 text-sm font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={uploadForm.isActive}
+                        onChange={(e) => setUploadForm((prev) => ({ ...prev, isActive: e.target.checked }))}
+                        className="h-4 w-4 rounded border-line text-brand focus:ring-brand"
+                      />
+                      <span>Active in AI assistant responses</span>
+                    </label>
+                    <label className="flex items-center gap-2 text-sm font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={uploadForm.audience === "customer"}
+                        onChange={(e) => setUploadForm((prev) => ({ ...prev, audience: e.target.checked ? "customer" : "private" }))}
+                        className="h-4 w-4 rounded border-line text-brand focus:ring-brand"
+                      />
+                      <span>Customer-visible (public FAQ/policy)</span>
+                    </label>
+                  </div>
 
                   <button
                     type="submit"
@@ -798,6 +879,27 @@ export function KnowledgeBasePage() {
         </AnimatePresence>
       </div>
 
+      {/* Unclassified legacy knowledge review banner */}
+      {summary.unclassifiedCount > 0 ? (
+        <div className="flex flex-col gap-3 rounded-2xl border border-amber-200 bg-amber-50/90 p-4 text-xs text-amber-900 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="font-bold text-sm text-amber-950">
+              {summary.unclassifiedCount} unclassified knowledge {summary.unclassifiedCount === 1 ? "document" : "documents"} pending review
+            </div>
+            <p className="mt-0.5 leading-relaxed">
+              Unclassified documents stay hidden from customer chat and WhatsApp by default. Review each item and mark public FAQs as Customer-visible or internal notes as Private.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setVisibilityFilter((prev) => (prev === "unclassified" ? "" : "unclassified"))}
+            className="shrink-0 rounded-xl bg-amber-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-800 transition"
+          >
+            {visibilityFilter === "unclassified" ? "Show All Documents" : "Review Unclassified"}
+          </button>
+        </div>
+      ) : null}
+
       {/* 4. INDEXED KNOWLEDGE BROWSER & DOCUMENT DETAIL */}
       <div className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
         {/* Left: Indexed Documents List */}
@@ -834,6 +936,18 @@ export function KnowledgeBasePage() {
                   </option>
                 ))}
               </select>
+
+              <select
+                aria-label="Filter by visibility"
+                value={visibilityFilter}
+                onChange={(e) => setVisibilityFilter(e.target.value)}
+                className="rounded-xl border border-line bg-surface/50 px-3 py-1.5 text-xs font-medium text-ink focus:border-brand focus:bg-white focus:outline-none"
+              >
+                <option value="">All visibility</option>
+                <option value="unclassified">Unclassified ({summary.unclassifiedCount || 0})</option>
+                <option value="customer">Customer-visible ({summary.customerVisibleCount || 0})</option>
+                <option value="private">Private ({summary.privateCount || 0})</option>
+              </select>
             </div>
           </div>
 
@@ -846,6 +960,7 @@ export function KnowledgeBasePage() {
             <div className="space-y-2.5">
               {visibleDocuments.map((doc) => {
                 const isSelected = selectedDocumentId === doc.id;
+                const badge = visibilityBadge(doc);
                 return (
                   <button
                     key={doc.id}
@@ -859,7 +974,7 @@ export function KnowledgeBasePage() {
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-semibold text-sm text-ink truncate">{doc.title}</span>
                           <span
                             className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
@@ -867,6 +982,9 @@ export function KnowledgeBasePage() {
                             }`}
                           >
                             {doc.isActive ? "Active" : "Inactive"}
+                          </span>
+                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.className}`}>
+                            {badge.label}
                           </span>
                         </div>
                         <p className="mt-1 line-clamp-2 text-xs text-muted leading-relaxed">
@@ -969,6 +1087,57 @@ export function KnowledgeBasePage() {
                       className="w-full rounded-xl border border-line bg-surface/50 px-3 py-2 text-xs text-ink focus:border-brand focus:bg-white focus:outline-none leading-relaxed"
                     />
                   </label>
+
+                  <div className="rounded-xl border border-line bg-surface/50 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-700">Customer Visibility</span>
+                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${visibilityBadge(selectedDocument).className}`}>
+                        {visibilityBadge(selectedDocument).label}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-3 text-xs font-medium text-slate-700">
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="document-visibility"
+                          checked={editForm.audience === "private"}
+                          onChange={() => setEditForm((prev) => ({ ...prev, audience: "private" }))}
+                          className="h-3.5 w-3.5 border-line text-brand focus:ring-brand"
+                        />
+                        <span>Private (Owner only)</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="document-visibility"
+                          checked={editForm.audience === "customer"}
+                          onChange={() => setEditForm((prev) => ({ ...prev, audience: "customer" }))}
+                          className="h-3.5 w-3.5 border-line text-brand focus:ring-brand"
+                        />
+                        <span>Customer-visible (Public FAQ / Policy)</span>
+                      </label>
+                    </div>
+                    {resolveVisibilityStatus(selectedDocument) === "unclassified" ? (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={isClassifying}
+                          onClick={() => handleClassifyDocument(selectedDocument.id, "customer")}
+                          className="rounded-lg bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-700 disabled:opacity-60"
+                        >
+                          Approve for Customer AI
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isClassifying}
+                          onClick={() => handleClassifyDocument(selectedDocument.id, "private")}
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                        >
+                          Keep Private
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
 
                   <div className="flex items-center justify-between pt-1">
                     <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">

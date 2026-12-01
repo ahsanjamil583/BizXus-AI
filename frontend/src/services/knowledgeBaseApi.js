@@ -15,16 +15,22 @@ export async function createKnowledgeText(tenantId, payload) {
   return response.data.data;
 }
 
-export async function uploadKnowledgeDocument(tenantId, { file, title = "", moduleCode = "ai_chat", tags = "", isActive = true }) {
+export async function uploadKnowledgeDocument(tenantId, { file, title = "", moduleCode = "ai_chat", tags = "", isActive = true, audience = "private" }) {
   const formData = new FormData();
   formData.append("file", file);
   formData.append("title", title);
   formData.append("moduleCode", moduleCode);
   formData.append("tags", tags);
   formData.append("isActive", String(isActive));
+  formData.append("audience", audience || "private");
   const response = await apiClient.post(`/tenants/${tenantId}/knowledge-base/upload`, formData, {
     headers: { "Content-Type": "multipart/form-data" },
   });
+  return response.data.data;
+}
+
+export async function classifyKnowledgeDocuments(tenantId, classifications) {
+  const response = await apiClient.post(`/tenants/${tenantId}/knowledge-base/classify`, { classifications });
   return response.data.data;
 }
 

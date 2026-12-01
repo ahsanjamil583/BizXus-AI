@@ -2,8 +2,14 @@ from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 
 from app.core.responses import success_response
 from app.core.security import get_current_business_user
-from app.schemas.knowledge_base_schema import KnowledgeBaseTestQuestionRequest, KnowledgeDocumentUpdateRequest, KnowledgeTextCreateRequest
+from app.schemas.knowledge_base_schema import (
+    KnowledgeBaseTestQuestionRequest,
+    KnowledgeClassificationRequest,
+    KnowledgeDocumentUpdateRequest,
+    KnowledgeTextCreateRequest,
+)
 from app.services.knowledge_base_service import (
+    classify_knowledge_documents,
     create_text_knowledge_document,
     delete_knowledge_document,
     get_knowledge_document,
@@ -22,13 +28,20 @@ async def list_documents(
     tenantId: str,
     search: str = "",
     sourceType: str | None = Query(default=None),
+    visibility: str | None = Query(default=None),
     activeOnly: bool = False,
     page: int = 1,
     limit: int = 20,
     current_user: dict = Depends(get_current_business_user),
 ):
-    data = await list_knowledge_documents(tenantId, current_user, search, sourceType, activeOnly, page, limit)
+    data = await list_knowledge_documents(tenantId, current_user, search, sourceType, activeOnly, page, limit, visibility=visibility)
     return success_response("Knowledge documents fetched successfully.", data["items"], data["pagination"] | {"summary": data["summary"], "tenant": data["tenant"]})
+
+
+@router.post("/classify")
+async def classify_documents(tenantId: str, payload: KnowledgeClassificationRequest, current_user: dict = Depends(get_current_business_user)):
+    data = await classify_knowledge_documents(tenantId, payload, current_user)
+    return success_response("Knowledge document visibility updated successfully.", data)
 
 
 @router.post("/text")
@@ -45,9 +58,10 @@ async def upload_document(
     moduleCode: str = Form(default="ai_chat"),
     tags: str = Form(default=""),
     isActive: bool = Form(default=True),
+    audience: str = Form(default="private"),
     current_user: dict = Depends(get_current_business_user),
 ):
-    data = await upload_knowledge_document(tenantId, file, current_user, title, moduleCode, tags, isActive)
+    data = await upload_knowledge_document(tenantId, file, current_user, title, moduleCode, tags, isActive, audience=audience)
     return success_response("Knowledge document uploaded and indexed successfully.", data)
 
 

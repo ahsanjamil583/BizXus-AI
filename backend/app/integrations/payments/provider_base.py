@@ -42,6 +42,21 @@ VALID_FLOWS = frozenset({FLOW_REDIRECT, FLOW_OTP})
 class PaymentProviderError(Exception):
     """A provider could not act, with a message that is safe to show a customer."""
 
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        permanent: bool = False,
+        code: str = "",
+        status_code: int | None = None,
+        param: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.permanent = bool(permanent)
+        self.code = str(code or "")
+        self.status_code = status_code
+        self.param = str(param or "")
+
 
 @dataclass(frozen=True)
 class PaymentContext:

@@ -21,6 +21,7 @@ from app.core import security
 from app.core.config import Settings, settings
 from app.db import mongodb
 from app.services import payment_service as payments
+from tests.local_mongo import local_test_mongo_uri
 from tests.preview_fixtures import seed_preview_records
 
 
@@ -28,7 +29,7 @@ from tests.preview_fixtures import seed_preview_records
 class StripeCheckoutIntegrationTests(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.name = "bizxus_preview_test_" + uuid4().hex[:16]
-        self.mongo = AsyncIOMotorClient("mongodb://127.0.0.1:27017", serverSelectionTimeoutMS=3000)
+        self.mongo = AsyncIOMotorClient(local_test_mongo_uri(), serverSelectionTimeoutMS=3000)
         self.db = self.mongo[self.name]
         self.addAsyncCleanup(self.drop_test_database)
         self.patches = []
@@ -79,6 +80,12 @@ class StripeCheckoutIntegrationTests(IsolatedAsyncioTestCase):
         if request.method == "GET":
             session = self.sessions.get(request.url.path.split("/")[-1])
             return httpx.Response(200 if session else 404, json=session or {})
+        if request.url.path.endswith("/expire"):
+            session = self.sessions.get(request.url.path.split("/")[-2])
+            if not session or session["status"] != "open":
+                return httpx.Response(400, json={})
+            session["status"] = "expired"
+            return httpx.Response(200, json=session)
         self.assertEqual(str(request.url), "https://api.stripe.com/v1/checkout/sessions")
         data = {key: value[0] for key, value in parse_qs(request.content.decode()).items()}
         key = request.headers["Idempotency-Key"]
@@ -125,6 +132,69 @@ class StripeCheckoutIntegrationTests(IsolatedAsyncioTestCase):
 
     async def sync(self, order, session_id="", role="customer"):
         return await self.http.post(f"/api/v1/customer/transactions/{order['_id']}/stripe-checkout/sync", json={"sessionId": session_id}, headers=self.headers(role))
+
+    async def test_marketplace_to_product_checkout_and_verified_stripe_payment(self):
+        """All customer AI phases together with disposable Mongo and a fake Stripe gateway."""
+        base = "/api/v1/customer"
+        path = base + "/businesses/preview-shop/chat"
+        item = self.fixtures["items"][0]
+        initial = await self.http.get(base + "/chat", headers=self.headers())
+        self.assertEqual(initial.status_code, 200, initial.text)
+        market = initial.json()["data"]["context"]
+        with patch("app.services.marketplace_ai_service.generate_openai_response", new=AsyncMock(return_value=None)), patch("app.services.marketplace_ai_service.generate_groq_response", new=AsyncMock(return_value=None)):
+            found = await self.http.post(base + "/chat/messages", headers=self.headers(), json={
+                "messageText": "Find Preview Widget under PKR 150", "conversationId": market["conversationId"],
+                "contextRevision": market["revision"],
+            })
+        self.assertEqual(found.status_code, 200, found.text)
+        result = found.json()["data"]
+        self.assertIn(str(item["_id"]), [p["id"] for p in result["messages"][-1]["marketplaceResults"]["products"]])
+        self.assertEqual(await self.db.transactions.count_documents({}), 0)
+        focus = await self.http.put(base + "/chat/context", headers=self.headers(), json={
+            "mode": "product", "businessSlug": "preview-shop", "itemId": str(item["_id"]),
+            "fromConversationId": market["conversationId"], "fromRevision": result["context"]["revision"],
+        })
+        self.assertEqual(focus.status_code, 200, focus.text)
+        context = focus.json()["data"]["context"]
+        self.assertEqual(context["focusedProduct"]["id"], str(item["_id"]))
+        added = await self.http.post(path + "/cart/items", headers=self.headers(), json={
+            "conversationId": context["conversationId"], "contextRevision": context["revision"],
+            "itemId": str(item["_id"]), "quantity": 2, "expectedUnitPrice": 125,
+        })
+        self.assertEqual(added.status_code, 200, added.text)
+        context = added.json()["data"]["context"]
+        scope = {"conversationId": context["conversationId"], "contextRevision": context["revision"]}
+        unsupported = await self.http.post(path + "/checkout/review", headers=self.headers(), json={
+            **scope, "fulfillment": {"type": "delivery", "address": {"line1": "Street 1", "city": "Lahore"}}, "paymentMethod": "stripe_test",
+        })
+        self.assertEqual(unsupported.status_code, 422, unsupported.text)
+        review = await self.http.post(path + "/checkout/review", headers=self.headers(), json={
+            **scope, "fulfillment": {"type": "none"}, "paymentMethod": "stripe_test",
+        })
+        self.assertEqual(review.status_code, 200, review.text)
+        review_data = review.json()["data"]
+        self.assertEqual(review_data["pricing"]["total"], 250)
+        self.assertEqual(await self.db.transactions.count_documents({}), 0)
+        body = {**scope, "reviewId": review_data["reviewId"]}
+        placed = await self.http.post(path + "/checkout/confirm", headers=self.headers(), json=body)
+        self.assertEqual(placed.status_code, 200, placed.text)
+        order = await self.db.transactions.find_one({"_id": ObjectId(placed.json()["data"]["id"])})
+        self.assertEqual(order["paymentStatus"], "unpaid")
+        self.assertEqual(order["inventoryStatus"], "reserved")
+        replay = await self.http.post(path + "/checkout/confirm", headers=self.headers(), json=body)
+        self.assertEqual(replay.status_code, 200, replay.text)
+        self.assertEqual(replay.json()["data"]["id"], str(order["_id"]))
+        self.assertEqual(await self.db.transactions.count_documents({}), 1)
+        self.assertEqual(await self.db.carts.count_documents({"status": "active"}), 0)
+        checkout = await self.checkout(order)
+        self.paid(checkout["sessionId"])
+        event = await self.event(checkout["sessionId"])
+        self.assertEqual(event.status_code, 200, event.text)
+        saved = await self.db.transactions.find_one({"_id": order["_id"]})
+        self.assertEqual(saved["paymentStatus"], "paid")
+        self.assertEqual(saved["inventoryStatus"], "reserved")
+        stock = await self.db.items.find_one({"_id": item["_id"]})
+        self.assertEqual(stock["stock"]["reservedQuantity"], item["stock"]["reservedQuantity"] + 2)
 
     async def test_webhook_settles_without_browser_and_receipt_and_tracking_work(self):
         order = await self.order()
@@ -324,10 +394,63 @@ class StripeCheckoutIntegrationTests(IsolatedAsyncioTestCase):
         response = await self.http.post(f"/api/v1/tenants/{self.other['_id']}/payments/transactions/{second['_id']}/record", json={"amount": 250, "method": "stripe_test", "status": "paid"}, headers=self.headers("other"))
         self.assertEqual(response.status_code, 422)
 
+    async def test_public_checkout_requires_a_selected_item_and_allows_unpaid_inquiries(self):
+        from app.services.stripe_checkout_service import public_payment_token
+
+        base = "/api/v1/public/businesses/preview-shop"
+        payload = {"customerName": "Guest Test", "customerPhone": "+923001234567", "items": []}
+        for suffix, extra in (
+            ("/orders", {}),
+            ("/transactions", {"transactionType": "order"}),
+            ("/transactions", {"paymentMethod": "stripe_test"}),
+            ("/transactions", {"paymentMethod": "cod", "transactionType": "inquiry"}),
+        ):
+            with self.subTest(route=suffix, extra=extra):
+                denied = await self.http.post(base + suffix, json={**payload, **extra})
+                self.assertEqual(denied.status_code, 422, denied.text)
+        self.assertEqual(await self.db.transactions.count_documents({}), 0)
+
+        legacy_order = await self.order()
+        await self.db.transactions.update_one(
+            {"_id": legacy_order["_id"]},
+            {"$set": {"source": "website", "items": []}, "$unset": {"customerUserId": ""}},
+        )
+        empty_checkout = await self.http.post(
+            f"{base}/transactions/{legacy_order['_id']}/stripe-checkout",
+            json={"orderAccessToken": public_payment_token(legacy_order)},
+        )
+        self.assertEqual(empty_checkout.status_code, 422, empty_checkout.text)
+        self.assertIn("at least one item", empty_checkout.json()["detail"])
+        self.assertEqual(await self.db.payment_records.count_documents({}), 0)
+        self.assertFalse(self.calls)
+
+        with patch("app.services.public_website_service.notify_order_placed", new=AsyncMock()):
+            inquiry = await self.http.post(base + "/transactions", json={**payload, "transactionType": "inquiry"})
+            self.assertEqual(inquiry.status_code, 200, inquiry.text)
+            inquiry_data = inquiry.json()["data"]
+            self.assertEqual(inquiry_data["paymentStatus"], "not_applicable")
+            self.assertFalse(inquiry_data["paymentPreference"])
+            self.assertNotIn("paymentAccessToken", inquiry_data)
+
+            product_id = str(self.fixtures["items"][0]["_id"])
+            created = await self.http.post(base + "/orders", json={
+                **payload, "items": [{"itemId": product_id, "quantity": 3}],
+                "paymentMethod": "stripe_test", "transactionType": "order",
+            })
+        self.assertEqual(created.status_code, 200, created.text)
+        order = created.json()["data"]
+        self.assertEqual(order["items"][0]["itemId"], product_id)
+        checkout = await self.http.post(
+            f"{base}/transactions/{order['id']}/stripe-checkout",
+            json={"orderAccessToken": order["paymentAccessToken"]},
+        )
+        self.assertEqual(checkout.status_code, 200, checkout.text)
+        self.assertEqual(len(self.sessions), 1)
+
     async def test_guest_checkout_requires_order_capability_and_return_requires_exact_session(self):
         from app.services.stripe_checkout_service import public_payment_token
         order = await self.order()
-        await self.db.transactions.update_one({"_id": order["_id"]}, {"$set": {"source": "public_website"}, "$unset": {"customerUserId": ""}})
+        await self.db.transactions.update_one({"_id": order["_id"]}, {"$set": {"source": "website"}, "$unset": {"customerUserId": ""}})
         order.pop("customerUserId")
         base = f"/api/v1/public/businesses/preview-shop/transactions/{order['_id']}/stripe-checkout"
         self.assertEqual((await self.http.post(base, json={})).status_code, 403)
@@ -402,3 +525,36 @@ class StripeCheckoutIntegrationTests(IsolatedAsyncioTestCase):
         self.assertEqual(stored["paymentStatus"], "pending_verification")
         response = await self.http.post(f"/api/v1/tenants/{self.tenant['_id']}/payments/transactions/{order['_id']}/record", json={"method": "manual_bank", "status": "paid", "amount": 250}, headers=self.headers("owner"))
         self.assertEqual(response.status_code, 422)
+
+    async def test_chat_order_explicit_cancellation_expires_session_and_releases_stock(self):
+        from app.services.inventory_service import reserve_transaction_stock
+        item = self.fixtures["items"][0]
+        original = await self.db.items.find_one({"_id": item["_id"]})
+        order = await self.order()
+        await self.db.transactions.update_one({"_id": order["_id"]}, {"$set": {"chatCheckout": True, "items": [{"itemId": item["_id"], "name": item["name"], "quantity": 2, "unitPrice": 125, "currency": "PKR", "stockSnapshot": {"tracked": True}}]}})
+        order = await self.db.transactions.find_one({"_id": order["_id"]})
+        await reserve_transaction_stock(order, self.users["customer"]["_id"])
+        checkout = await self.checkout(order)
+        endpoint = f"/api/v1/customer/transactions/{order['_id']}/chat-payment/cancel"
+        response = await self.http.post(endpoint, headers=self.headers())
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["data"]["status"], "cancelled")
+        self.assertEqual(self.sessions[checkout["sessionId"]]["status"], "expired")
+        updated = await self.db.items.find_one({"_id": item["_id"]})
+        self.assertEqual(updated["stock"]["reservedQuantity"], original["stock"]["reservedQuantity"])
+        self.assertEqual(updated["stock"]["quantity"], original["stock"]["quantity"])
+        self.assertEqual((await self.http.post(endpoint, headers=self.headers())).status_code, 200)
+        self.assertEqual((await self.http.post(f"/api/v1/customer/transactions/{order['_id']}/stripe-checkout", json={}, headers=self.headers())).status_code, 422)
+
+    async def test_signed_webhook_recovers_session_after_creation_timeout(self):
+        order = await self.order()
+        self.fail_creation_once = True
+        response = await self.http.post(f"/api/v1/customer/transactions/{order['_id']}/stripe-checkout", json={}, headers=self.headers())
+        self.assertEqual(response.status_code, 502)
+        session_id = next(iter(self.sessions))
+        self.paid(session_id)
+        response = await self.event(session_id)
+        self.assertEqual(response.status_code, 200, response.text)
+        saved = await self.db.transactions.find_one({"_id": order["_id"]})
+        self.assertEqual(saved["paymentStatus"], "paid")
+        self.assertEqual(await self.db.payment_records.count_documents({"transactionId": order["_id"], "status": "paid"}), 1)

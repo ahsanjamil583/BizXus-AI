@@ -16,7 +16,7 @@ def public_business_view(tenant: dict | None) -> dict:
 
 
 def customer_order_view(order: dict) -> dict:
-    fields = {"_id", "id", "tenantId", "transactionNumber", "transactionType", "source", "status", "items", "pricing", "paymentStatus", "paymentSummary", "paymentInstructions", "paymentPreference", "customerSnapshot", "fulfillment", "notes", "createdAt", "updatedAt", "inventoryStatus"}
+    fields = {"_id", "id", "tenantId", "transactionNumber", "transactionType", "source", "status", "items", "pricing", "paymentStatus", "paymentSummary", "paymentInstructions", "paymentPreference", "customerSnapshot", "fulfillment", "notes", "createdAt", "updatedAt", "inventoryStatus", "chatCheckout"}
     data = serialize_document({k: v for k, v in order.items() if k in fields})
     data["statusHistory"] = [{k: v for k, v in row.items() if k in {"field", "from", "to", "status", "fromStatus", "toStatus", "createdAt", "changedAt"}} for row in serialize_document(order).get("statusHistory", [])]
     for line in data.get("items", []):

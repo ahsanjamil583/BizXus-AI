@@ -8,6 +8,7 @@ new endpoint reusing ``serialize_document`` directly.
 
 from __future__ import annotations
 
+from math import isfinite
 from typing import Any
 
 from app.core.object_ids import serialize_document
@@ -61,7 +62,9 @@ def _customer_variant_view(variant: dict[str, Any], item_tracked: bool) -> dict[
     return data
 
 
-def customer_item_view(item: dict[str, Any] | None) -> dict[str, Any]:
+def customer_item_view(
+    item: dict[str, Any] | None, public_fields: list[dict] | None = None,
+) -> dict[str, Any]:
     """Serialize an item for a customer or anonymous visitor."""
     data = serialize_document(item) or {}
     if not data:
@@ -69,6 +72,23 @@ def customer_item_view(item: dict[str, Any] | None) -> dict[str, Any]:
 
     for field in OWNER_ONLY_ITEM_FIELDS:
         data.pop(field, None)
+
+    stored = data.pop("customFields", None)
+    if isinstance(stored, dict) and public_fields:
+        details = []
+        for field in public_fields:
+            value = stored.get(field["key"])
+            if value is None or value == "" or value == []:
+                continue
+            if isinstance(value, list):
+                if any(not isinstance(option, str) for option in value):
+                    continue
+            elif not isinstance(value, (str, bool, int, float)):
+                continue
+            if isinstance(value, float) and not isfinite(value):
+                continue
+            details.append({"key": field["key"], "label": field["label"], "value": value})
+        data["customFieldDetails"] = details
 
     tracked = bool(data.get("isStockTracked"))
     data["stock"] = customer_stock_view(data)

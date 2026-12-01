@@ -1,21 +1,18 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import {
   AlertTriangle,
   BarChart3,
   Boxes,
-  CalendarClock,
-  CalendarDays,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
   ClipboardList,
   Coins,
-  Globe,
   Lightbulb,
-  MessageSquare,
   Package,
   Receipt,
   RefreshCw,
@@ -36,6 +33,11 @@ import { SectionTitle } from "../../components/ui/SectionTitle.jsx";
 import { getApiErrorMessage } from "../../services/apiError.js";
 import { BusinessSetupRequired, OWNER_IMAGES } from "./ownerUi.jsx";
 
+const keyNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const showNumber = (value) => typeof value === "number" ? keyNumber.format(value) : "—";
+const money = (value, currency) => typeof value === "number" ? `${currency} ${showNumber(value)}` : "—";
+const readable = (value) => String(value || "").replaceAll("_", " ");
+
 const STATUS_TONE = {
   paid: "green",
   completed: "green",
@@ -49,35 +51,15 @@ const STATUS_TONE = {
 export function AnalyticsPage() {
   const { selectedTenant, isLoadingTenants } = useTenant();
   const { enabledModules } = useModules();
-  const [analytics, setAnalytics] = useState(null);
-  const [error, setError] = useState("");
-  const [isLoading, setIsLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState("overview"); // 'overview' | 'products' | 'transactions'
+  const [activeTab, setActiveTab] = useState("overview");
   const [showAllTransactions, setShowAllTransactions] = useState(false);
-
+  const tenantId = selectedTenant?.id;
   const analyticsEnabled = enabledModules.includes("analytics");
-
-  async function loadAnalytics() {
-    if (!selectedTenant || !analyticsEnabled) {
-      setAnalytics(null);
-      return;
-    }
-    setIsLoading(true);
-    setError("");
-    try {
-      const data = await getAnalyticsSummary(selectedTenant.id);
-      setAnalytics(data);
-    } catch (requestError) {
-      setError(getApiErrorMessage(requestError, "Unable to load analytics."));
-    } finally {
-      setIsLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    loadAnalytics();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedTenant?.id, analyticsEnabled]);
+  const { data: analytics, error, isFetching, refetch } = useQuery({
+    queryKey: ["tenant-analytics", tenantId],
+    queryFn: ({ signal }) => getAnalyticsSummary(tenantId, { signal }),
+    enabled: Boolean(tenantId && analyticsEnabled),
+  });
 
   if (isLoadingTenants) {
     return (
@@ -125,10 +107,15 @@ export function AnalyticsPage() {
   const categoryGuidance = analytics?.categoryGuidance || {};
   const recentTransactions = analytics?.recentTransactions || [];
   const lowStockItems = analytics?.lowStockItems || [];
+  const lowStockCount = analytics?.lowStockCount ?? lowStockItems.length;
 
-  const totalRequests =
-    (summary.totalQuotes ?? 0) + (summary.totalBookings ?? 0) + (summary.totalInquiries ?? 0);
-
+  const totalRequests = trends.reduce((total, day) => total + day.orders + day.quotes + day.bookings + day.inquiries, 0);
+  const currency = analytics?.currency || "PKR";
+  const formatMoney = (value) => money(value, currency);
+  const chartMoney = (value) => `${currency} ${formatCompact(value)}`;
+  const timezone = analytics?.timezone || "Asia/Karachi";
+  const dateLabel = new Intl.DateTimeFormat(undefined, { timeZone: timezone, dateStyle: "medium" });
+  const timeLabel = new Intl.DateTimeFormat(undefined, { timeZone: timezone, timeStyle: "short" });
   const visibleTransactions = showAllTransactions ? recentTransactions : recentTransactions.slice(0, 5);
 
   return (
@@ -179,7 +166,7 @@ export function AnalyticsPage() {
               {analytics?.generatedAt ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30">
                   <CheckCircle2 className="h-3 w-3" />
-                  Live Sync
+                  Last loaded data
                 </span>
               ) : null}
             </div>
@@ -189,32 +176,26 @@ export function AnalyticsPage() {
             </h1>
 
             <p className="mt-2 text-sm sm:text-base leading-relaxed text-slate-200 [text-shadow:0_1px_8px_rgba(0,0,0,0.5)]">
-              Track real-time gross revenue, customer order volume, product demand trends, and operational conversion across your online store and cashier channels.
+              Track sales, customer requests and stock across your business.
             </p>
 
             {/* Quick Hero Stat Chips */}
             <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="rounded-2xl border border-white/20 bg-slate-900/65 p-3.5 backdrop-blur-md shadow-lg transition hover:bg-slate-900/80">
                 <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300 truncate">Gross Revenue</div>
-                <div className="mt-1 flex items-baseline gap-1 text-2xl font-black text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.6)]">
-                  <span className="text-xs font-bold text-emerald-400">Rs</span>
-                  <span className="text-white font-black">{formatCompact(revenue.grossRevenue)}</span>
-                </div>
+                <div className="mt-1 break-words text-lg font-black text-white sm:text-2xl">{formatMoney(revenue.grossRevenue)}</div>
               </div>
               <div className="rounded-2xl border border-white/20 bg-slate-900/65 p-3.5 backdrop-blur-md shadow-lg transition hover:bg-slate-900/80">
                 <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300 truncate">Avg Order Value</div>
-                <div className="mt-1 flex items-baseline gap-1 text-2xl font-black text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.6)]">
-                  <span className="text-xs font-bold text-sky-400">Rs</span>
-                  <span className="text-white font-black">{formatCompact(revenue.averageOrderValue)}</span>
-                </div>
+                <div className="mt-1 break-words text-lg font-black text-white sm:text-2xl">{formatMoney(revenue.averageOrderValue)}</div>
               </div>
               <div className="rounded-2xl border border-white/20 bg-slate-900/65 p-3.5 backdrop-blur-md shadow-lg transition hover:bg-slate-900/80">
                 <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300 truncate">Total Orders</div>
-                <div className="mt-1 text-2xl font-black text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.6)]">{summary.totalOrders ?? 0}</div>
+                <div className="mt-1 text-2xl font-black text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.6)]">{showNumber(summary.totalOrders)}</div>
               </div>
               <div className="rounded-2xl border border-white/20 bg-slate-900/65 p-3.5 backdrop-blur-md shadow-lg transition hover:bg-slate-900/80">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300 truncate">Today Orders</div>
-                <div className="mt-1 text-2xl font-black text-amber-300 drop-shadow-[0_2px_8px_rgba(251,191,36,0.4)]">{summary.todayOrders ?? 0}</div>
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300 truncate">Today&apos;s Orders</div>
+                <div className="mt-1 text-2xl font-black text-amber-300 drop-shadow-[0_2px_8px_rgba(251,191,36,0.4)]">{showNumber(summary.todayOrders)}</div>
               </div>
             </div>
           </div>
@@ -224,32 +205,39 @@ export function AnalyticsPage() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={isLoading}
-                onClick={loadAnalytics}
+                disabled={isFetching}
+                onClick={() => refetch()}
                 className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-bold text-slate-900 shadow-lg hover:bg-slate-100 disabled:opacity-60 transition active:scale-95"
               >
-                <RefreshCw className={`h-4 w-4 text-brand ${isLoading ? "animate-spin" : ""}`} />
-                <span>{isLoading ? "Refreshing..." : "Refresh"}</span>
+                <RefreshCw className={`h-4 w-4 text-brand ${isFetching ? "animate-spin" : ""}`} />
+                <span>{isFetching ? "Refreshing..." : "Refresh"}</span>
               </button>
-              <Link
+              {enabledModules.includes("reports") && <Link
                 to="/dashboard/reports"
                 className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-4 py-2.5 text-xs font-bold text-white shadow-sm backdrop-blur transition hover:bg-white/20 active:scale-95"
               >
                 <ClipboardCheck className="h-4 w-4 text-sky-300" />
                 <span>Daily Briefing</span>
-              </Link>
+              </Link>}
             </div>
             <span className="text-xs text-slate-300">
-              {analytics?.generatedAt ? `Synced ${new Date(analytics.generatedAt).toLocaleTimeString()}` : "Live data"}
+              {analytics?.generatedAt ? `Updated ${timeLabel.format(new Date(analytics.generatedAt))} (${timezone})` : ""}
             </span>
           </div>
         </div>
       </motion.section>
 
-      {error ? <Alert tone="red">{error}</Alert> : null}
+      {error && <Alert tone="red">{getApiErrorMessage(error, "Unable to load analytics.")}{analytics ? " Showing the last successful update." : ""}</Alert>}
+      {!analytics && !error && <p role="status" className="text-sm text-muted">Loading analytics...</p>}
+      {analytics && summary.totalTransactions === 0 && (
+        <Alert tone="violet">No transactions have been recorded for {selectedTenant.name}. Orders and revenue will appear after activity is saved for this business.</Alert>
+      )}
+      {analytics?.otherCurrencyOrders > 0 && (
+        <p className="text-sm text-muted">Revenue and item sales include {currency} orders. {showNumber(analytics.otherCurrencyOrders)} {analytics.otherCurrencyOrders === 1 ? "order uses" : "orders use"} another currency.</p>
+      )}
 
       {/* 2. TABBED NAVIGATION: Overview & Trends, Products & Stock, Transactions & Insights */}
-      <div className="flex items-center border-b border-line bg-white rounded-2xl px-3 pt-2 shadow-card gap-2 overflow-x-auto">
+      {analytics && <div className="flex items-center border-b border-line bg-white rounded-2xl px-3 pt-2 shadow-card gap-2 overflow-x-auto">
         <button
           type="button"
           onClick={() => setActiveTab("overview")}
@@ -274,9 +262,9 @@ export function AnalyticsPage() {
         >
           <Package className="h-4 w-4" />
           <span>Top Products &amp; Stock</span>
-          {lowStockItems.length > 0 && (
+          {lowStockCount > 0 && (
             <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
-              {lowStockItems.length} alert{lowStockItems.length > 1 ? "s" : ""}
+              {showNumber(lowStockCount)} alert{lowStockCount !== 1 ? "s" : ""}
             </span>
           )}
         </button>
@@ -293,35 +281,42 @@ export function AnalyticsPage() {
           <Receipt className="h-4 w-4" />
           <span>Recent Activity &amp; Guidance</span>
         </button>
-      </div>
+      </div>}
 
       {/* TAB 1: OVERVIEW & REVENUE CHARTS */}
-      {activeTab === "overview" && (
+      {analytics && activeTab === "overview" && (
         <div className="space-y-6">
           {/* Secondary stats row */}
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <StatCard label="Total Customers" value={summary.totalCustomers ?? 0} icon={Users} tone="blue" />
-            <StatCard label="Catalog Items" value={summary.totalItems ?? 0} icon={Boxes} tone="violet" />
-            <StatCard label="Total Transactions" value={summary.totalTransactions ?? 0} icon={Receipt} tone="purple" />
-            <StatCard label="Customer Portal Orders" value={summary.marketplaceOrderCount ?? 0} hint="Self-service portal" icon={Store} tone="green" />
+            <StatCard label="Total Customers" value={showNumber(summary.totalCustomers)} icon={Users} tone="blue" />
+            <StatCard label="Catalog Items" value={showNumber(summary.totalItems)} icon={Boxes} tone="violet" />
+            <StatCard label="Total Transactions" value={showNumber(summary.totalTransactions)} icon={Receipt} tone="purple" />
+            <StatCard label="Customer Portal Orders" value={showNumber(summary.marketplaceOrderCount)} hint="Self-service portal" icon={Store} tone="green" />
           </div>
 
           {/* Area charts */}
           <div className="grid gap-6 xl:grid-cols-2">
             <Card>
-              <SectionHeading icon={ShoppingCart} title="Order Volume Trend" description="Total orders placed per day" />
+              <SectionHeading icon={ShoppingCart} title="Order Volume Trend" description="Orders placed per day over the last 7 days" />
               <AreaChart
                 data={trends}
                 series={[{ key: "orders", name: "Orders", color: SERIES_COLORS.purple }]}
+                wholeNumbers
+                emptyMessage="No orders were placed in the last 7 days."
+                label="Daily orders"
                 height={230}
               />
             </Card>
 
             <Card>
-              <SectionHeading icon={Coins} title="Captured Revenue Trend" description="Gross revenue captured per day" />
+              <SectionHeading icon={Coins} title="Gross Revenue Trend" description="Order totals by day over the last 7 days, including unpaid orders and before refunds" />
               <AreaChart
                 data={trends}
                 series={[{ key: "revenue", name: "Revenue", color: SERIES_COLORS.blue }]}
+                formatValue={formatMoney}
+                formatAxis={chartMoney}
+                emptyMessage="No gross order revenue was recorded in the last 7 days."
+                label="Daily gross revenue"
                 height={230}
               />
             </Card>
@@ -334,11 +329,14 @@ export function AnalyticsPage() {
                 icon={ClipboardList}
                 title="Customer Demand Mix"
                 description="Orders, quotes, bookings, and inquiries"
-                actions={<Badge tone="violet">{totalRequests} total requests</Badge>}
+                actions={<Badge tone="violet">{showNumber(totalRequests)} in the last 7 days</Badge>}
               />
               <AreaChart
                 data={trends}
                 height={260}
+                wholeNumbers
+                emptyMessage="No orders, quotes, bookings, or inquiries in the last 7 days."
+                label="Daily customer demand by request type"
                 series={[
                   { key: "orders", name: "Orders", color: SERIES_COLORS.purple },
                   { key: "quotes", name: "Quotes", color: SERIES_COLORS.blue, area: false },
@@ -351,10 +349,10 @@ export function AnalyticsPage() {
             <Card>
               <SectionHeading icon={TrendingUp} title="Conversion Ratios" description="Operational efficiency metrics" />
               <div className="grid grid-cols-2 gap-4 pt-3">
-                <ProgressRing value={conversion.marketplaceShare ?? 0} label="Marketplace" caption="Share of orders" color={SERIES_COLORS.purple} />
-                <ProgressRing value={conversion.quoteApprovalRate ?? 0} label="Quotes" caption="Approval rate" color={SERIES_COLORS.blue} />
-                <ProgressRing value={conversion.bookingConfirmationRate ?? 0} label="Bookings" caption="Confirmation rate" color={SERIES_COLORS.orange} />
-                <ProgressRing value={conversion.inquiryResponseRate ?? 0} label="Inquiries" caption="Response rate" color={SERIES_COLORS.green} />
+                <ProgressRing value={summary.totalOrders ? conversion.marketplaceShare : null} label="Customer Portal" caption="Share of orders" color={SERIES_COLORS.purple} />
+                <ProgressRing value={summary.totalQuotes ? conversion.quoteApprovalRate : null} label="Quotes" caption="Approval rate" color={SERIES_COLORS.blue} />
+                <ProgressRing value={summary.totalBookings ? conversion.bookingConfirmationRate : null} label="Bookings" caption="Confirmation rate" color={SERIES_COLORS.orange} />
+                <ProgressRing value={summary.totalInquiries ? conversion.inquiryResponseRate : null} label="Inquiries" caption="Response rate" color={SERIES_COLORS.green} />
               </div>
             </Card>
           </div>
@@ -362,24 +360,25 @@ export function AnalyticsPage() {
       )}
 
       {/* TAB 2: TOP PRODUCTS & INVENTORY PRESSURE */}
-      {activeTab === "products" && (
+      {analytics && activeTab === "products" && (
         <div className="grid gap-6 xl:grid-cols-2">
           {/* Top Selling Products */}
           <Card>
             <SectionHeading
               icon={Package}
-              title="Top Products by Revenue"
-              description="Ranked by gross sales volume"
+              title="Top Items by Sales"
+              description="Item subtotals across non-cancelled orders in the reporting currency"
               actions={<Badge tone="slate">{topItems.length} items ranked</Badge>}
             />
             {topItems.length ? (
               <div className="pt-2">
                 <RankedBarList
+                  formatValue={formatMoney}
                   items={topItems.map((item) => ({
-                    id: `${item.itemId}-${item.name}`,
+                    id: item.itemId || item.sku || item.name,
                     name: item.name,
                     value: item.revenue,
-                    caption: `${item.quantity} sold · ${item.orders} orders`,
+                    caption: `${showNumber(item.quantity)} units · ${item.orders} orders`,
                   }))}
                 />
               </div>
@@ -395,24 +394,24 @@ export function AnalyticsPage() {
             <SectionHeading
               icon={AlertTriangle}
               title="Inventory Pressure &amp; Low Stock"
-              description="Items nearing or below their minimum reorder threshold"
-              actions={<Badge tone={lowStockItems.length ? "orange" : "green"}>{lowStockItems.length} low stock</Badge>}
+              description="Up to five stock alerts, based on available units after reservations"
+              actions={<Badge tone={lowStockCount ? "orange" : "green"}>{showNumber(lowStockCount)} low stock</Badge>}
             />
             <div className="space-y-3 pt-2">
               {lowStockItems.map((item) => {
-                const quantity = item.stock?.quantity ?? 0;
+                const quantity = item.stock?.availableQuantity ?? item.stock?.quantity ?? 0;
                 const threshold = item.stock?.lowStockThreshold ?? 0;
                 const pct = threshold > 0 ? Math.min(100, Math.round((quantity / threshold) * 100)) : 0;
                 return (
                   <div key={item.id} className="rounded-xl border border-orange-200 bg-orange-50/70 p-3.5">
                     <div className="flex items-center justify-between gap-3">
-                      <span className="truncate text-sm font-bold text-ink">{item.name}</span>
+                      <span className="truncate text-sm font-bold text-ink">{item.name}{item.variantName ? ` / ${item.variantName}` : ""}</span>
                       <span className="shrink-0 text-xs font-extrabold text-orange-700">
-                        {quantity} left (Threshold: {threshold})
+                        {showNumber(quantity)} available (Threshold: {showNumber(threshold)})
                       </span>
                     </div>
                     <div className="mt-2 h-2 overflow-hidden rounded-full bg-orange-100">
-                      <div className="h-full rounded-full bg-orange-500 transition-all" style={{ width: `${Math.max(6, pct)}%` }} />
+                      <div className="h-full rounded-full bg-orange-500 transition-all" style={{ width: `${pct}%` }} />
                     </div>
                   </div>
                 );
@@ -420,7 +419,7 @@ export function AnalyticsPage() {
               {!lowStockItems.length ? (
                 <div className="flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-4 text-sm font-semibold text-emerald-800">
                   <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />
-                  All catalog items are currently stocked safely above their reorder thresholds.
+                  No low-stock alerts for tracked inventory.
                 </div>
               ) : null}
             </div>
@@ -429,7 +428,7 @@ export function AnalyticsPage() {
       )}
 
       {/* TAB 3: RECENT ACTIVITY & AI GUIDANCE */}
-      {activeTab === "transactions" && (
+      {analytics && activeTab === "transactions" && (
         <div className="space-y-6">
           {/* AI Executive Summary Card */}
           {analytics?.dashboardSummary ? (
@@ -437,7 +436,7 @@ export function AnalyticsPage() {
               <div className="flex items-start gap-4">
                 <IconTile icon={Sparkles} tone="purple" size={44} />
                 <div className="min-w-0">
-                  <SectionTitle>Executive AI Summary</SectionTitle>
+                  <SectionTitle>Business Summary</SectionTitle>
                   <p className="mt-1.5 text-sm leading-relaxed text-ink font-normal">{analytics.dashboardSummary}</p>
                 </div>
               </div>
@@ -453,44 +452,17 @@ export function AnalyticsPage() {
                 description="Actionable operational advice tailored to your market niche"
                 actions={<Badge tone="violet">{categoryGuidance.categoryName || "General Retail"}</Badge>}
               />
-              <div className="grid gap-6 pt-2 xl:grid-cols-2">
-                <div>
-                  <div className="text-xs font-bold uppercase tracking-wider text-muted">Focus Recommendations</div>
-                  <ul className="mt-3 space-y-2">
-                    {(categoryGuidance.suggestions || []).map((item) => (
-                      <li key={item} className="flex items-start gap-2.5 rounded-xl border border-line bg-surface/50 px-3.5 py-2.5 text-xs text-ink leading-relaxed">
-                        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-brand" />
-                        <span>{item}</span>
-                      </li>
-                    ))}
-                    {!categoryGuidance.suggestions?.length ? (
-                      <li className="text-xs text-muted">No custom suggestions available yet.</li>
-                    ) : null}
-                  </ul>
-                </div>
-
-                <div>
-                  <div className="text-xs font-bold uppercase tracking-wider text-muted">Operational Health Checks</div>
-                  <ul className="mt-3 space-y-2">
-                    {(categoryGuidance.insights || []).map((item) => {
-                      const isAlert = item.status === "attention";
-                      return (
-                        <li
-                          key={item.label}
-                          className={`flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
-                            isAlert
-                              ? "border-orange-200 bg-orange-50 text-orange-800"
-                              : "border-emerald-200 bg-emerald-50 text-emerald-800"
-                          }`}
-                        >
-                          {isAlert ? <AlertTriangle size={15} className="shrink-0 text-orange-600" /> : <CheckCircle2 size={15} className="shrink-0 text-emerald-600" />}
-                          <span>{item.label}</span>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-              </div>
+              <ul className="mt-3 space-y-2">
+                {(categoryGuidance.insights?.length ? categoryGuidance.insights
+                  : (categoryGuidance.suggestions || []).map(label => ({ label }))).map(({ label, status }) => (
+                  <li key={label} className="flex items-start gap-2.5 rounded-xl border border-line bg-surface px-3.5 py-2.5 text-sm text-ink">
+                    {status === "attention" ? <AlertTriangle size={16} className="shrink-0 text-orange-600" />
+                      : status === "healthy" ? <CheckCircle2 size={16} className="shrink-0 text-emerald-600" />
+                      : <Lightbulb size={16} className="shrink-0 text-brand" />}
+                    {label}
+                  </li>
+                ))}
+              </ul>
             </Card>
           ) : null}
 
@@ -500,8 +472,8 @@ export function AnalyticsPage() {
               <SectionHeading
                 icon={Receipt}
                 title="Recent Transactions"
-                description="Latest checkout orders across your storefront, POS, and WhatsApp"
-                actions={<Badge tone="slate">{recentTransactions.length} total logged</Badge>}
+                description="Latest orders, quotes, bookings, and inquiries across your business"
+                actions={<Badge tone="slate">{showNumber(summary.totalTransactions)} total</Badge>}
               />
             </div>
 
@@ -512,15 +484,15 @@ export function AnalyticsPage() {
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-bold text-ink">{order.transactionNumber}</div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] font-medium text-muted">
-                      <span>{new Date(order.createdAt).toLocaleDateString()}</span>
+                      <span>{order.createdAt ? dateLabel.format(new Date(order.createdAt)) : "Unknown date"}</span>
                       <span>·</span>
                       <span className="capitalize">{formatTransactionType(order.transactionType)}</span>
                       <span>·</span>
-                      <span className="capitalize">{order.source}</span>
+                      <span className="capitalize">{readable(order.source || "unknown")}</span>
                     </div>
                   </div>
                   <div className="shrink-0 text-right">
-                    <div className="text-sm font-extrabold text-ink">{formatCompact(order.pricing?.total ?? 0)}</div>
+                    <div className="text-sm font-extrabold text-ink">{money(order.pricing?.total, order.currency || currency)}</div>
                     <Badge tone={STATUS_TONE[order.status] || "slate"} className="mt-1 capitalize">
                       {String(order.status || "").replaceAll("_", " ")}
                     </Badge>
@@ -534,6 +506,10 @@ export function AnalyticsPage() {
                 </p>
               ) : null}
             </div>
+
+            {summary.totalTransactions > recentTransactions.length && (
+              <Link className="mt-3 inline-block text-xs font-bold text-brand hover:underline" to="/dashboard/transactions">View all transactions</Link>
+            )}
 
             {/* Progressive disclosure */}
             {recentTransactions.length > 5 && (
@@ -551,7 +527,7 @@ export function AnalyticsPage() {
                   ) : (
                     <>
                       <ChevronDown className="h-3.5 w-3.5" />
-                      Show All {recentTransactions.length} Transactions
+                      Show Latest {recentTransactions.length} Transactions
                     </>
                   )}
                 </button>

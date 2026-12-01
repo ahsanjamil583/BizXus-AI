@@ -1,3 +1,4 @@
+import { invalidateBusinessSetup } from "./businessSetupApi.js";
 import { apiClient } from "./apiClient.js";
 
 export async function createItemCategory(tenantId, payload) {
@@ -22,6 +23,7 @@ export async function deleteItemCategory(tenantId, categoryId) {
 
 export async function createItem(tenantId, payload) {
   const response = await apiClient.post(`/tenants/${tenantId}/items`, payload);
+  await invalidateBusinessSetup(tenantId);
   return response.data.data;
 }
 
@@ -37,11 +39,13 @@ export async function getItem(tenantId, itemId) {
 
 export async function updateItem(tenantId, itemId, payload) {
   const response = await apiClient.put(`/tenants/${tenantId}/items/${itemId}`, payload);
+  await invalidateBusinessSetup(tenantId);
   return response.data.data;
 }
 
 export async function deleteItem(tenantId, itemId) {
   const response = await apiClient.delete(`/tenants/${tenantId}/items/${itemId}`);
+  await invalidateBusinessSetup(tenantId);
   return response.data.data;
 }
 
@@ -60,6 +64,7 @@ export async function importItems(tenantId, file) {
   const response = await apiClient.post(`/tenants/${tenantId}/items/import`, formData, {
     headers: { "Content-Type": "multipart/form-data" },
   });
+  await invalidateBusinessSetup(tenantId);
   return response.data.data;
 }
 

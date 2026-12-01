@@ -39,5 +39,5 @@ async def delete(tenantId: str, fieldId: str, current_user: dict = Depends(get_c
 
 @router.post("/validate-values")
 async def validate_values(tenantId: str, payload: CustomValuesValidationRequest, current_user: dict = Depends(get_current_business_user)):
-    data = await validate_custom_values(tenantId, payload.moduleCode, payload.entityType, payload.values, current_user)
+    data = await validate_custom_values(tenantId, payload.moduleCode, payload.entityType, payload.values, current_user, form_only=True)
     return success_response("Custom values validated successfully.", data)

@@ -13,8 +13,6 @@ class ModuleCreateRequest(BaseModel):
     frontendRoutes: list[str] = Field(default_factory=list)
     apiPrefix: str = ""
     aiTools: list[str] = Field(default_factory=list)
-    availability: dict = Field(default_factory=dict)
-    usageLimits: dict = Field(default_factory=dict)
 
 
 class TenantModuleConfigRequest(BaseModel):

@@ -24,6 +24,8 @@ import { AnimatePresence, motion } from "framer-motion";
 import { BusinessSetupRequired, OWNER_IMAGES } from "./ownerUi.jsx";
 
 import { PaymentLifecycleNote, PaymentProofBadge, PaymentStatusBadge } from "../../components/payments/PaymentStatusBadge.jsx";
+import { CustomFieldValues } from "../../components/dynamic/CustomFieldValues.jsx";
+import { getCustomFields } from "../../services/customFieldApi.js";
 import { useTenant } from "../../context/TenantContext.jsx";
 import { getTenantTransactions, updateTenantTransaction } from "../../services/transactionApi.js";
 import { capitalize, formatTransactionType } from "../../utils/transaction.js";
@@ -61,9 +63,14 @@ function StatusPill({ status }) {
 
 export function TransactionsPage() {
   const { selectedTenant } = useTenant();
+  return <TenantTransactionsPage key={selectedTenant?.id} selectedTenant={selectedTenant} />;
+}
+
+function TenantTransactionsPage({ selectedTenant }) {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [transactions, setTransactions] = useState([]);
+  const [transactionFieldLabels, setTransactionFieldLabels] = useState({});
   const [meta, setMeta] = useState({});
   const [search, setSearch] = useState("");
   const [activeTab, setActiveTab] = useState("all"); // 'all' | 'pending' | 'in_progress' | 'completed' | 'cancelled'
@@ -83,6 +90,17 @@ export function TransactionsPage() {
       refreshTransactions();
     }
   }, [selectedTenant?.id, statusFilter, typeFilter, sourceFilter]);
+
+  useEffect(() => {
+    if (!selectedTenant?.id) return;
+    let current = true;
+    getCustomFields(selectedTenant.id, { moduleCode: "transactions", entityType: "transaction" })
+      .then((fields) => {
+        if (current) setTransactionFieldLabels(Object.fromEntries(fields.map(({ key, label }) => [key, label])));
+      })
+      .catch(() => {}); // Historical answers remain available under their stored keys.
+    return () => { current = false; };
+  }, [selectedTenant?.id]);
 
   async function refreshTransactions(nextSearch = search) {
     if (!selectedTenant?.id) return;
@@ -657,6 +675,12 @@ export function TransactionsPage() {
                               </div>
                             ))}
                           </div>
+
+                          <CustomFieldValues entries={Object.entries(transaction.customFields || {}).map(([key, value]) => ({
+                            key,
+                            label: Object.hasOwn(transactionFieldLabels, key) ? transactionFieldLabels[key] : key.replaceAll("_", " "),
+                            value,
+                          }))} />
 
                           {customerPhone ? (
                             <div className="flex items-center gap-2">

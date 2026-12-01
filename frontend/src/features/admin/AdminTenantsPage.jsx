@@ -7,7 +7,6 @@ import {
   Boxes,
   CheckCircle2,
   ClipboardCheck,
-  CreditCard,
   ExternalLink,
   LayoutDashboard,
   Pencil,
@@ -15,7 +14,6 @@ import {
 } from "lucide-react";
 
 import {
-  decideAdminPackageRequest,
   decideAdminWebsiteRequest,
   getAdminTenants,
   updateAdminTenant,
@@ -35,30 +33,8 @@ import {
   TENANT_STATUS_LABELS,
   Toolbar,
   WEBSITE_STATUS_LABELS,
-  planLabel,
 } from "./adminUi.jsx";
 import { getApiErrorMessage } from "../../services/apiError.js";
-
-/**
- * Business review, approvals, and per-business settings.
- *
- * The previous version of this page had three structural problems:
- *
- * 1. **Every decision was available twice.** The package-upgrade queue rendered Approve and
- *    Reject, and then each tenant's "request history" block rendered Approve and Reject again
- *    for the very same pending request. Two identical buttons for one action is a trap. All
- *    decisions now live in the queue at the top; the per-business history is read-only.
- * 2. **Five live dropdowns per business, always open.** A change to any of them wrote to the
- *    API on selection with no confirmation, so simply scrolling the page sat next to hundreds
- *    of controls that could fire a request. Editing is now behind an explicit "Edit" toggle,
- *    which leaves the default view a calm, scannable list.
- * 3. **No way to find anything.** The page showed a Filter icon beside the static words "All
- *    businesses", implying a filter that did not exist. There is now a real search box and
- *    status filter, with a live result count.
- *
- * `window.prompt` for the approval note is replaced by `Dialog`, which keeps the business
- * name and the decision on screen while asking, and cannot be dismissed by accident.
- */
 
 const FILTERS = [
   { value: "all", label: "All" },
@@ -119,22 +95,15 @@ export function AdminTenantsPage() {
 
   async function confirmDialog(note) {
     if (!dialog) return;
-    const { kind, tenant, request, status } = dialog;
-    const key = kind === "website" ? `website:${tenant.id}` : `package:${tenant.id}:${request.planCode}`;
+    const { tenant, status } = dialog;
+    const key = `website:${tenant.id}`;
     setBusyKey(key);
     setError("");
     setMessage("");
     try {
-      const updated =
-        kind === "website"
-          ? await decideAdminWebsiteRequest(tenant.id, { status, note })
-          : await decideAdminPackageRequest(tenant.id, request.planCode, { status, note });
+      const updated = await decideAdminWebsiteRequest(tenant.id, { status, note });
       replaceTenant(updated);
-      setMessage(
-        kind === "website"
-          ? `${updated.name} ${status === "approved" ? "published" : "rejected"}.`
-          : `${request.profileName || request.planName} ${status} for ${updated.name}.`,
-      );
+      setMessage(`${updated.name} ${status === "approved" ? "published" : "rejected"}.`);
       setDialog(null);
     } catch (requestError) {
       setError(getApiErrorMessage(requestError, "That decision could not be saved."));
@@ -145,15 +114,6 @@ export function AdminTenantsPage() {
 
   const pendingWebsiteRequests = useMemo(
     () => tenants.filter((t) => t.websiteApprovalStatus === "pending" || t.websiteStatus === "pending_review"),
-    [tenants],
-  );
-  const pendingRequests = useMemo(
-    () =>
-      tenants.flatMap((tenant) =>
-        (tenant.upgradeRequests || [])
-          .filter((request) => request.status === "pending_approval")
-          .map((request) => ({ tenant, request })),
-      ),
     [tenants],
   );
   const publishedCount = tenants.filter((t) => t.websiteStatus === "published").length;
@@ -173,7 +133,7 @@ export function AdminTenantsPage() {
     });
   }, [tenants, search, filter]);
 
-  const queueCount = pendingWebsiteRequests.length + pendingRequests.length;
+  const queueCount = pendingWebsiteRequests.length;
 
   return (
     <div className="space-y-6">
@@ -191,7 +151,6 @@ export function AdminTenantsPage() {
           { label: "Businesses", value: tenants.length, hint: `${activeCount} active`, icon: Boxes },
           { label: "Awaiting review", value: pendingWebsiteRequests.length, hint: pendingWebsiteRequests.length ? "Needs your decision" : "Queue is clear", icon: ClipboardCheck, tone: pendingWebsiteRequests.length ? "pending" : "approve" },
           { label: "Published", value: publishedCount, hint: "Live storefronts", icon: ShieldCheck, tone: "approve" },
-          { label: "Upgrades", value: pendingRequests.length, hint: pendingRequests.length ? "Paid plans to confirm" : "None waiting", icon: CreditCard, tone: pendingRequests.length ? "pending" : "approve" },
         ]}
       />
 
@@ -276,7 +235,6 @@ export function AdminTenantsPage() {
                       busy={busy}
                       onClick={() =>
                         setDialog({
-                          kind: "website",
                           tenant,
                           status: "approved",
                           title: `Publish ${tenant.name}?`,
@@ -291,7 +249,6 @@ export function AdminTenantsPage() {
                       busy={busy}
                       onClick={() =>
                         setDialog({
-                          kind: "website",
                           tenant,
                           status: "rejected",
                           title: `Reject ${tenant.name}?`,
@@ -317,73 +274,11 @@ export function AdminTenantsPage() {
         </div>
       </Panel>
 
-      <Panel
-        title="Package upgrades"
-        description="Approve a paid package only after payment is confirmed, or for an admin-granted demo."
-        icon={CreditCard}
-        count={pendingRequests.length}
-        lift
-      >
-        <div className="space-y-3">
-          {pendingRequests.map(({ tenant, request }) => {
-            const busy = busyKey === `package:${tenant.id}:${request.planCode}`;
-            return (
-              <article key={`${tenant.id}-${request.planCode}`} className="flex flex-col gap-4 rounded-xl border border-line p-4 lg:flex-row lg:items-center lg:justify-between">
-                <div className="min-w-0">
-                  <h3 className="text-sm font-extrabold text-ink">
-                    {tenant.name} → {request.profileName || planLabel(request.planCode)}
-                  </h3>
-                  <p className="mt-1 text-sm text-muted">
-                    {tenant.owner?.fullName || "Unknown owner"} · requested {formatDate(request.requestedAt)}
-                  </p>
-                </div>
-                <div className="flex shrink-0 flex-wrap gap-2">
-                  <ApproveButton
-                    busy={busy}
-                    onClick={() =>
-                      setDialog({
-                        kind: "package",
-                        tenant,
-                        request,
-                        status: "approved",
-                        title: `Approve ${request.profileName || planLabel(request.planCode)} for ${tenant.name}?`,
-                        description: "Their plan changes immediately and the new modules become available.",
-                        confirmLabel: "Approve upgrade",
-                        noteLabel: "Internal note (optional)",
-                        notePlaceholder: "Payment confirmed.",
-                      })
-                    }
-                  />
-                  <RejectButton
-                    busy={busy}
-                    onClick={() =>
-                      setDialog({
-                        kind: "package",
-                        tenant,
-                        request,
-                        status: "rejected",
-                        title: `Reject the upgrade for ${tenant.name}?`,
-                        description: "The owner stays on their current plan.",
-                        confirmLabel: "Reject upgrade",
-                        noteLabel: "Reason (optional)",
-                        notePlaceholder: "Payment not confirmed.",
-                        tone: "danger",
-                      })
-                    }
-                  />
-                </div>
-              </article>
-            );
-          })}
-          {!pendingRequests.length ? <EmptyRow>No upgrade requests are waiting.</EmptyRow> : null}
-        </div>
-      </Panel>
-
       {/* ----------------------------------------------------- directory -- */}
       <Panel
         lift
         title="All businesses"
-        description="Read-only by default. Open Edit to change status, plan, visibility, or category."
+        description="Read-only by default. Open Edit to change status, visibility, or category."
         icon={LayoutDashboard}
         actions={
           tenants.length ? (
@@ -430,7 +325,7 @@ export function AdminTenantsPage() {
         notePlaceholder={dialog?.notePlaceholder}
         withNote
         tone={dialog?.tone || "approve"}
-        busy={busyKey.startsWith("website:") || busyKey.startsWith("package:")}
+        busy={busyKey.startsWith("website:")}
         onCancel={() => setDialog(null)}
         onConfirm={confirmDialog}
       />
@@ -438,10 +333,6 @@ export function AdminTenantsPage() {
   );
 }
 
-/**
- * One business. Collapsed it shows what matters — name, owner, plan, status. The five
- * settings selects only exist while this row is being edited.
- */
 function TenantRow({ tenant, categories, busy, isEditing, onToggleEdit, onSave }) {
   return (
     <article className={`rounded-xl border bg-white transition ${isEditing ? "border-brand-300 shadow-lift" : "border-line"}`}>
@@ -451,15 +342,10 @@ function TenantRow({ tenant, categories, busy, isEditing, onToggleEdit, onSave }
             <h3 className="text-sm font-extrabold text-ink">{tenant.name}</h3>
             <StatusPill value={tenant.status} labels={TENANT_STATUS_LABELS} />
             <StatusPill value={tenant.websiteStatus} labels={WEBSITE_STATUS_LABELS} />
-            {tenant.pendingUpgradeCount ? (
-              <span className="rounded-full bg-orange-50 px-2 py-0.5 text-[11px] font-bold text-orange-700 ring-1 ring-orange-200">
-                {tenant.pendingUpgradeCount} upgrade pending
-              </span>
-            ) : null}
           </div>
           <p className="mt-1 truncate text-xs text-muted">
             {tenant.owner?.fullName || "No owner"}
-            {tenant.slug ? ` · /${tenant.slug}` : ""} · {planLabel(tenant.settings?.planCode)}
+            {tenant.slug ? ` · /${tenant.slug}` : ""}
             {tenant.settings?.publicVisibility === false ? " · hidden" : " · public"}
           </p>
         </div>
@@ -506,19 +392,6 @@ function TenantRow({ tenant, categories, busy, isEditing, onToggleEdit, onSave }
             </select>
           </Field>
 
-          <Field label="Plan">
-            <select
-              className="form-input"
-              value={tenant.settings?.planCode || "starter"}
-              disabled={busy}
-              onChange={(e) => onSave({ settings: { ...(tenant.settings || {}), planCode: e.target.value } })}
-            >
-              <option value="starter">Basic</option>
-              <option value="growth">AI Ordering</option>
-              <option value="scale">Full Agent</option>
-            </select>
-          </Field>
-
           <Field label="Public visibility" hint="Off keeps the storefront unlisted.">
             <select
               className="form-input"
@@ -542,31 +415,6 @@ function TenantRow({ tenant, categories, busy, isEditing, onToggleEdit, onSave }
         </div>
       ) : null}
 
-      {/* Read-only history: the approve/reject buttons that used to sit here now live once,
-          in the upgrade queue above, so one request can no longer be actioned twice. */}
-      {tenant.upgradeRequests?.length ? (
-        <details className="group border-t border-line-soft">
-          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-2.5 text-xs font-bold text-muted transition hover:text-brand [&::-webkit-details-marker]:hidden">
-            <span>
-              {tenant.upgradeRequests.length} package {tenant.upgradeRequests.length === 1 ? "request" : "requests"} on record
-            </span>
-            <span className="text-[11px] font-semibold text-subtle group-open:hidden">Show</span>
-            <span className="hidden text-[11px] font-semibold text-subtle group-open:inline">Hide</span>
-          </summary>
-          <ul className="space-y-2 px-4 pb-4">
-            {tenant.upgradeRequests.map((request) => (
-              <li key={`${request.planCode}-${request.requestedAt || request.status}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-xs">
-                <span className="min-w-0">
-                  <span className="font-bold text-ink">{request.profileName || planLabel(request.planCode)}</span>
-                  <span className="ml-2 text-muted">{formatDate(request.requestedAt)}</span>
-                  {request.decisionNote ? <span className="mt-0.5 block text-[11px] text-subtle">{request.decisionNote}</span> : null}
-                </span>
-                <StatusPill value={request.status} labels={{ pending_approval: "Awaiting decision" }} />
-              </li>
-            ))}
-          </ul>
-        </details>
-      ) : null}
     </article>
   );
 }

@@ -35,8 +35,8 @@ export function TenantProvider({ children }) {
     }
   }, []);
 
-  const refreshTenants = useCallback(async () => {
-    setIsLoadingTenants(true);
+  const refreshTenants = useCallback(async ({ background = false } = {}) => {
+    if (!background) setIsLoadingTenants(true);
     try {
       const data = await getMyTenants();
       setTenants((current) => (sameSnapshot(current, data) ? current : data));
@@ -45,7 +45,7 @@ export function TenantProvider({ children }) {
       selectTenant(nextSelected);
       return data;
     } finally {
-      setIsLoadingTenants(false);
+      if (!background) setIsLoadingTenants(false);
     }
   }, [selectTenant]);
 

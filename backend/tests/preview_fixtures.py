@@ -4,6 +4,8 @@ from datetime import UTC, datetime
 import bcrypt
 from bson import ObjectId
 
+from app.db.seeders.seed_modules import DEFAULT_MODULES
+
 PASSWORD = "7!kRxZ9pL2wQv5sNd8"
 
 
@@ -31,6 +33,11 @@ async def seed_preview_records(db):
     await db.users.insert_many(list(users.values()))
     await db.business_categories.update_one({"_id": category_id}, {"$set": {"name": "Preview Category", "slug": "preview-category", "isActive": True}}, upsert=True)
     module_codes = ["items", "website_builder", "customer_portal", "ai_chat", "payments"]
+    for module in DEFAULT_MODULES:
+        if module["code"] in module_codes:
+            await db.modules.update_one(
+                {"code": module["code"]}, {"$setOnInsert": {**module, "isActive": True}}, upsert=True,
+            )
     tenants = []
     for identity, slug, name, owner in (
         (tenant_id, "preview-shop", "Preview Workshop", users["owner"]),

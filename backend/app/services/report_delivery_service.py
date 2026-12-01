@@ -36,11 +36,10 @@ def _default_recipient(tenant: dict, channel: str) -> str:
 
 
 def _serialize_settings(settings_doc: dict | None, tenant: dict) -> dict:
-    contact = tenant.get("contact") or {}
     if not settings_doc:
         return {
-            "enabled": True,
-            "whatsappEnabled": bool(contact.get("whatsapp") or contact.get("phone")),
+            "enabled": False,
+            "whatsappEnabled": False,
             "smsEnabled": False,
             "deliveryTime": "21:00",
             "timezone": "Asia/Karachi",
@@ -293,6 +292,10 @@ async def _deliver_channel(*, tenant_oid: ObjectId, tenant: dict, summary: dict,
 
     try:
         if channel == "whatsapp":
+            try:
+                await ensure_tenant_module_enabled(tenant_oid, "whatsapp_agent")
+            except HTTPException as exc:
+                return {**base_log, "deliveryStatus": "skipped", "error": str(exc.detail)}
             integration = await db.whatsapp_integrations.find_one({"tenantId": tenant_oid, "isConnected": True})
             provider = (integration or {}).get("provider") or settings.whatsapp_provider
             # Same gate the order-confirmation path uses. `isConnected` alone says a

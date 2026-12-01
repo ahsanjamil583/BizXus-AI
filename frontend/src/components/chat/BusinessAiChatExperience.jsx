@@ -1,9 +1,12 @@
+import { ChatMarkdown } from "./ChatMarkdown.jsx";
 import { ProductImage } from "../common/ProductImage.jsx";
 import { useEffect, useMemo, useRef } from "react";
 
 import { CustomerPaymentInstructions } from "../payments/CustomerPaymentInstructions.jsx";
+import { DynamicForm } from "../dynamic/DynamicForm.jsx";
 import { formatDisplayValue } from "../../utils/displaySafety.js";
 import { getDefaultPaymentMethod } from "../payments/paymentMethods.js";
+import { eligibleChatPaymentMethods, resolveFulfillmentRules, resolveSelectedFulfillmentType } from "../../utils/chatPayment.js";
 
 function formatTime(value) {
   if (!value) return "";
@@ -16,13 +19,6 @@ function formatTime(value) {
 
 function formatMoney(currency = "PKR", value = 0) {
   return `${currency || "PKR"} ${Number(value || 0).toFixed(2)}`;
-}
-
-function splitReply(text = "") {
-  return String(text)
-    .split(/\n+/)
-    .map((line) => line.trim())
-    .filter(Boolean);
 }
 
 function optionText(options = {}) {
@@ -38,20 +34,48 @@ function inferCategoryName(business = {}) {
   return business.businessCategory?.name || business.category?.name || business.categoryName || business.businessCategoryName || "Business";
 }
 
+function fulfillmentLabel(type) {
+  if (type === "delivery") return "Delivery";
+  if (type === "pickup") return "Pickup";
+  return "Walk-in / No delivery or pickup";
+}
+
 function quickPromptsForBusiness(business = {}) {
+  const { allowedTypes } = resolveFulfillmentRules(business);
+  const supportsDelivery = allowedTypes.includes("delivery");
+  const supportsPickup = allowedTypes.includes("pickup");
   const text = `${business.name || ""} ${inferCategoryName(business)} ${(business.description || "")}`.toLowerCase();
-  if (/(restaurant|food|burger|pizza|cafe|chai|fast)/.test(text)) {
-    return ["Show today's menu", "Zinger burger available?", "Delivery charges?", "Payment methods?", "Make an order"];
+  const fulfillmentPrompt = supportsDelivery
+    ? "Delivery available?"
+    : supportsPickup
+      ? "Pickup timings?"
+      : "Opening hours?";
+  if (/(restaurant|food|cafe|chai|fast)/.test(text)) {
+    return ["Show today's menu", "What is available?", fulfillmentPrompt, "Payment methods?", "Place an order"];
   }
   if (/(fashion|clothing|shirt|shoes|tailor|boutique|dress)/.test(text)) {
-    return ["Show black shirts", "Size guide", "Delivery charges?", "Payment methods?", "Order shoes"];
+    return ["Show available items", "Sizes and colors?", fulfillmentPrompt, "Payment methods?", "Place an order"];
   }
-  return ["Show menu", "What is available?", "Delivery charges?", "Payment methods?", "Make an order"];
+  if (/(clinic|salon|repair|service|consult)/.test(text)) {
+    return ["What services do you offer?", "What are your prices?", fulfillmentPrompt, "Payment methods?", "Book a service"];
+  }
+  return ["What products do you sell?", "What is available?", fulfillmentPrompt, "Payment methods?", "Place an order"];
+}
+
+function composerPlaceholderForBusiness(business = {}) {
+  const name = business?.name || "this business";
+  const { allowedTypes } = resolveFulfillmentRules(business);
+  if (allowedTypes.includes("delivery")) {
+    return `Ask ${name} about items, prices, delivery, or type an order...`;
+  }
+  if (allowedTypes.includes("pickup")) {
+    return `Ask ${name} about items, prices, pickup, or type an order...`;
+  }
+  return `Ask ${name} about available offerings, prices, or timings...`;
 }
 
 function MessageBubble({ message }) {
   const isCustomer = message.sender === "customer";
-  const paragraphs = splitReply(message.messageText);
   return (
     <div className={isCustomer ? "flex justify-end" : "flex justify-start"}>
       <div
@@ -66,7 +90,7 @@ function MessageBubble({ message }) {
           {formatTime(message.createdAt) ? <span>{formatTime(message.createdAt)}</span> : null}
         </div>
         <div className="space-y-2 leading-6">
-          {paragraphs.length ? paragraphs.map((paragraph) => <p key={paragraph}>{paragraph}</p>) : <p>{message.messageText}</p>}
+          {isCustomer ? <p className="whitespace-pre-wrap break-words">{message.messageText}</p> : <ChatMarkdown text={message.messageText} />}
         </div>
       </div>
     </div>
@@ -198,23 +222,48 @@ export function BusinessAiDraftOrderSummary({
   compact = false,
 }) {
   const draftItems = draftOrder.items || [];
-  const fulfillmentType = publicMode
-    ? checkout?.fulfillmentType || (draftOrder.fulfillmentPreference?.type === "delivery" ? "delivery" : "pickup")
-    : fulfillmentDraft?.type || (draftOrder.fulfillmentPreference?.type === "delivery" ? "delivery" : "pickup");
+  const { allowedTypes } = resolveFulfillmentRules(business);
+  const fulfillmentType = resolveSelectedFulfillmentType(
+    publicMode ? checkout?.fulfillmentType : fulfillmentDraft?.type,
+    business,
+    draftOrder,
+  );
   const isDelivery = fulfillmentType === "delivery";
   const paymentOptions = business?.paymentOptions || {};
+  const compatibleMethods = eligibleChatPaymentMethods(paymentOptions, draftItems);
+  const filteredPaymentOptions = {
+    ...paymentOptions,
+    methods: compatibleMethods,
+    defaultMethod: compatibleMethods.some((m) => m.code === paymentOptions.defaultMethod)
+      ? paymentOptions.defaultMethod
+      : compatibleMethods[0]?.code || "",
+  };
   const selectedPaymentMethod = publicMode
-    ? checkout?.paymentMethod || getDefaultPaymentMethod(paymentOptions)
-    : fulfillmentDraft?.paymentMethod || getDefaultPaymentMethod(paymentOptions);
+    ? (compatibleMethods.some((m) => m.code === checkout?.paymentMethod) ? checkout.paymentMethod : getDefaultPaymentMethod(filteredPaymentOptions))
+    : (compatibleMethods.some((m) => m.code === fulfillmentDraft?.paymentMethod) ? fulfillmentDraft.paymentMethod : getDefaultPaymentMethod(filteredPaymentOptions));
+  const customFields = (business?.transactionCustomFields || []).filter((field) => field.showInForm !== false);
+  const customValues = (publicMode ? checkout?.customFields : fulfillmentDraft?.customFields) || {};
+  const emailValue = String(checkout?.customerEmail || "").trim();
+  const invalidOptionalEmail = publicMode && emailValue && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailValue);
   const missing = [];
   if (draftItems.length && publicMode && !checkout?.customerName?.trim()) missing.push("Please enter your name.");
   if (draftItems.length && publicMode && !checkout?.customerPhone?.trim()) missing.push("Please enter your phone number.");
+  if (draftItems.length && invalidOptionalEmail) missing.push("Please enter a valid email address or leave email blank.");
   if (draftItems.length && isDelivery && publicMode && !checkout?.addressLine1?.trim()) missing.push("Please enter delivery address.");
   if (draftItems.length && isDelivery && publicMode && !checkout?.city?.trim()) missing.push("Please enter city.");
   if (draftItems.length && isDelivery && !publicMode && !fulfillmentDraft?.addressLine1?.trim()) missing.push("Please enter delivery address.");
   if (draftItems.length && isDelivery && !publicMode && !fulfillmentDraft?.city?.trim()) missing.push("Please enter city.");
-  if (draftItems.length && !fulfillmentType) missing.push("Please select pickup or delivery.");
-  const draftCanConfirm = Boolean(draftItems.length) && draftOrder.canConfirm !== false && missing.length === 0;
+  if (draftItems.length && !allowedTypes.includes(fulfillmentType)) missing.push("Please select a supported fulfillment option.");
+  if (draftItems.length && publicMode) {
+    for (const field of customFields) {
+      const val = customValues[field.key] ?? field.defaultValue;
+      const empty = val === undefined || val === null || val === "" || (Array.isArray(val) && val.length === 0);
+      if (field.required && empty) {
+        missing.push(`Please provide ${field.label}.`);
+      }
+    }
+  }
+  const draftCanConfirm = Boolean(draftItems.length) && draftOrder.canConfirm !== false && missing.length === 0 && compatibleMethods.length > 0;
 
   function updateDraftQuantity(item, value) {
     const nextQuantity = Math.max(1, Math.min(Number(value || 1), 99));
@@ -275,6 +324,7 @@ export function BusinessAiDraftOrderSummary({
           <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
             <div className="text-sm font-bold text-slate-950">Fulfillment</div>
             <select
+              aria-label="Fulfillment"
               className="mt-2 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
               value={fulfillmentType}
               onChange={(event) => {
@@ -282,15 +332,18 @@ export function BusinessAiDraftOrderSummary({
                 else setFulfillmentDraft?.((current) => ({ ...current, type: event.target.value }));
               }}
             >
-              <option value="pickup">Pickup</option>
-              <option value="delivery">Delivery</option>
+              {allowedTypes.map((type) => (
+                <option key={type} value={type}>
+                  {fulfillmentLabel(type)}
+                </option>
+              ))}
             </select>
 
             {publicMode ? (
               <div className={compact ? "mt-3 grid gap-2" : "mt-3 grid gap-2 md:grid-cols-3"}>
                 <input className="rounded-xl border border-slate-200 px-3 py-2 text-sm" placeholder="Your name" value={checkout.customerName || ""} onChange={(event) => setCheckout?.((current) => ({ ...current, customerName: event.target.value }))} />
                 <input className="rounded-xl border border-slate-200 px-3 py-2 text-sm" placeholder="Phone / WhatsApp number" value={checkout.customerPhone || ""} onChange={(event) => setCheckout?.((current) => ({ ...current, customerPhone: event.target.value }))} />
-                <input className="rounded-xl border border-slate-200 px-3 py-2 text-sm" placeholder="Email optional" value={checkout.customerEmail || ""} onChange={(event) => setCheckout?.((current) => ({ ...current, customerEmail: event.target.value }))} />
+                <input type="email" className="rounded-xl border border-slate-200 px-3 py-2 text-sm" placeholder="Email (optional)" value={checkout.customerEmail || ""} onChange={(event) => setCheckout?.((current) => ({ ...current, customerEmail: event.target.value }))} />
               </div>
             ) : null}
 
@@ -316,11 +369,22 @@ export function BusinessAiDraftOrderSummary({
                 />
               </div>
             ) : null}
+
+            {publicMode && customFields.length > 0 ? (
+              <div className="mt-3 space-y-2 border-t border-slate-200 pt-3">
+                <div className="text-xs font-semibold text-slate-700">Additional business questions</div>
+                <DynamicForm
+                  fields={customFields}
+                  values={customValues}
+                  onChange={(values) => setCheckout?.((current) => ({ ...current, customFields: values }))}
+                />
+              </div>
+            ) : null}
           </div>
 
           <CustomerPaymentInstructions
             compact={compact}
-            options={paymentOptions}
+            options={filteredPaymentOptions}
             selectedMethod={selectedPaymentMethod}
             onChange={(value) => {
               if (publicMode) setCheckout?.((current) => ({ ...current, paymentMethod: value }));
@@ -350,7 +414,7 @@ export function BusinessAiDraftOrderSummary({
         </div>
       ) : (
         <div className="mt-4 rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-600">
-          No draft yet. Ask for an item and quantity, for example: &quot;2 burgers delivery kar do&quot;.
+          No draft yet. Ask for an item or service and quantity to prepare an order.
         </div>
       )}
     </div>
@@ -384,33 +448,11 @@ export function BusinessAiChatExperience({
 }) {
   const scrollRef = useRef(null);
   const prompts = useMemo(() => quickPromptsForBusiness(business), [business]);
-  const draftItems = draftOrder.items || [];
-  const fulfillmentType = publicMode
-    ? checkout?.fulfillmentType || (draftOrder.fulfillmentPreference?.type === "delivery" ? "delivery" : "pickup")
-    : fulfillmentDraft?.type || (draftOrder.fulfillmentPreference?.type === "delivery" ? "delivery" : "pickup");
-  const isDelivery = fulfillmentType === "delivery";
-  const missing = [];
-  if (draftItems.length && publicMode && !checkout?.customerName?.trim()) missing.push("Please enter your name.");
-  if (draftItems.length && publicMode && !checkout?.customerPhone?.trim()) missing.push("Please enter your phone number.");
-  if (draftItems.length && isDelivery && publicMode && !checkout?.addressLine1?.trim()) missing.push("Please enter delivery address.");
-  if (draftItems.length && isDelivery && publicMode && !checkout?.city?.trim()) missing.push("Please enter city.");
-  if (draftItems.length && isDelivery && !publicMode && !fulfillmentDraft?.addressLine1?.trim()) missing.push("Please enter delivery address.");
-  if (draftItems.length && isDelivery && !publicMode && !fulfillmentDraft?.city?.trim()) missing.push("Please enter city.");
-  if (draftItems.length && !fulfillmentType) missing.push("Please select pickup or delivery.");
-  const draftCanConfirm = Boolean(draftItems.length) && draftOrder.canConfirm !== false && missing.length === 0;
+  const placeholder = useMemo(() => composerPlaceholderForBusiness(business), [business]);
 
   useEffect(() => {
     scrollRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages.length, isSending]);
-
-  function updateDraftQuantity(item, value) {
-    const nextQuantity = Math.max(1, Math.min(Number(value || 1), 99));
-    setDraftQuantities?.((current) => ({ ...current, [item.itemId]: nextQuantity }));
-  }
-
-  function askForItem(prompt) {
-    setMessageText(prompt);
-  }
 
   return (
     <section className="mx-auto max-w-5xl space-y-5">
@@ -458,7 +500,7 @@ export function BusinessAiChatExperience({
             <div className="flex items-end gap-3">
               <textarea
                 className="min-h-12 flex-1 resize-none rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none transition focus:border-slate-400 focus:shadow-xs"
-                placeholder="Type your message, e.g. '2 zinger burgers delivery kar do'"
+                placeholder={placeholder}
                 value={messageText}
                 onChange={(event) => setMessageText(event.target.value)}
                 onKeyDown={(event) => {

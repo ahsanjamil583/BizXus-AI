@@ -1,3 +1,4 @@
+import { BusinessFeatureRoute } from "../components/common/BusinessFeatureRoute.jsx";
 import { lazy } from "react";
 import { createBrowserRouter, Navigate } from "react-router-dom";
 
@@ -32,6 +33,7 @@ const CashiersPage = lazy(() => import("../features/cashiers/CashiersPage.jsx").
 const OrderImportPage = lazy(() => import("../features/dashboard/OrderImportPage.jsx").then((m) => ({ default: m.OrderImportPage })));
 const CustomerLogin = lazy(() => import("../features/customer/CustomerLogin.jsx").then((m) => ({ default: m.CustomerLogin })));
 const CustomerBusinessItemPage = lazy(() => import("../features/customer/CustomerBusinessItemPage.jsx").then((m) => ({ default: m.CustomerBusinessItemPage })));
+const CustomerMarketplaceChatPage = lazy(() => import("../features/customer/CustomerMarketplaceChatPage.jsx").then((m) => ({ default: m.CustomerMarketplaceChatPage })));
 const CustomerBusinessChatPage = lazy(() => import("../features/customer/CustomerBusinessChatPage.jsx").then((m) => ({ default: m.CustomerBusinessChatPage })));
 const CustomerBusinessPage = lazy(() => import("../features/customer/CustomerBusinessPage.jsx").then((m) => ({ default: m.CustomerBusinessPage })));
 const CustomerCartPage = lazy(() => import("../features/customer/CustomerCartPage.jsx").then((m) => ({ default: m.CustomerCartPage })));
@@ -167,6 +169,7 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <Navigate to="/customer/marketplace" replace /> },
           { path: "marketplace", element: <CustomerMarketplace /> },
+          { path: "chat", element: <CustomerMarketplaceChatPage /> },
           {
             path: "businesses/:tenantSlug",
             element: <CustomerBusinessPage />,
@@ -206,23 +209,23 @@ export const router = createBrowserRouter([
           { path: "modules", element: <ModuleMarketplace /> },
           { path: "custom-fields", element: <CustomFieldsPage /> },
           { path: "transactions", element: <TransactionsPage /> },
-          { path: "orders/import", element: <OrderImportPage /> },
+          { path: "orders/import", element: <BusinessFeatureRoute code="cashier"><OrderImportPage /></BusinessFeatureRoute> },
           { path: "cashiers", element: <CashiersPage /> },
-          { path: "customers", element: <CustomersPage /> },
-          { path: "customers/:customerId", element: <CustomerProfilePage /> },
-          { path: "items", element: <ItemsPage /> },
-          { path: "items/import", element: <ItemImportPage /> },
-          { path: "items/:itemId", element: <ItemDetailPage /> },
-          { path: "public-website", element: <PublicWebsiteSettings /> },
-          { path: "analytics", element: <AnalyticsPage /> },
-          { path: "ai-conversations", element: <AIConversationsPage /> },
-          { path: "knowledge-base", element: <KnowledgeBasePage /> },
-          { path: "agent-tools", element: <AgentToolsPage /> },
-          { path: "owner-agent", element: <OwnerAgentPage /> },
-          { path: "whatsapp-agent", element: <WhatsAppAgentPage /> },
-          { path: "payments", element: <PaymentsPage /> },
-          { path: "reports", element: <ReportsPage /> },
-          { path: "notifications", element: <NotificationsPage /> },
+          { path: "customers", element: <BusinessFeatureRoute code="customers"><CustomersPage /></BusinessFeatureRoute> },
+          { path: "customers/:customerId", element: <BusinessFeatureRoute code="customers"><CustomerProfilePage /></BusinessFeatureRoute> },
+          { path: "items", element: <BusinessFeatureRoute code="items"><ItemsPage /></BusinessFeatureRoute> },
+          { path: "items/import", element: <BusinessFeatureRoute code="items"><ItemImportPage /></BusinessFeatureRoute> },
+          { path: "items/:itemId", element: <BusinessFeatureRoute code="items"><ItemDetailPage /></BusinessFeatureRoute> },
+          { path: "public-website", element: <BusinessFeatureRoute code="website_builder"><PublicWebsiteSettings /></BusinessFeatureRoute> },
+          { path: "analytics", element: <BusinessFeatureRoute code="analytics"><AnalyticsPage /></BusinessFeatureRoute> },
+          { path: "ai-conversations", element: <BusinessFeatureRoute code="ai_chat"><AIConversationsPage /></BusinessFeatureRoute> },
+          { path: "knowledge-base", element: <BusinessFeatureRoute code="ai_chat"><KnowledgeBasePage /></BusinessFeatureRoute> },
+          { path: "agent-tools", element: <BusinessFeatureRoute code="ai_chat"><AgentToolsPage /></BusinessFeatureRoute> },
+          { path: "owner-agent", element: <BusinessFeatureRoute code="owner_agent"><OwnerAgentPage /></BusinessFeatureRoute> },
+          { path: "whatsapp-agent", element: <BusinessFeatureRoute code="whatsapp_agent"><WhatsAppAgentPage /></BusinessFeatureRoute> },
+          { path: "payments", element: <BusinessFeatureRoute code="payments"><PaymentsPage /></BusinessFeatureRoute> },
+          { path: "reports", element: <BusinessFeatureRoute code="reports"><ReportsPage /></BusinessFeatureRoute> },
+          { path: "notifications", element: <BusinessFeatureRoute code="notifications"><NotificationsPage /></BusinessFeatureRoute> },
           { path: "deployment-readiness", element: <DeploymentReadinessPage /> },
           { path: "final-qa", element: <FinalQAPage /> },
           { path: "submission-center", element: <SubmissionCenterPage /> },

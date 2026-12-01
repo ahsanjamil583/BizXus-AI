@@ -4,7 +4,7 @@ import { buildPublicSiteModel, PublicLoadingState, PublicTransactionSection, Pub
 
 export function PublicBusinessRequestPage() {
   const { tenantSlug } = useParams();
-  const { business, items, isLoading, error } = usePublicBusinessSite(tenantSlug, { limit: 20 });
+  const { business, items, isLoading, error } = usePublicBusinessSite(tenantSlug, { limit: 100, allPages: true });
 
   if (isLoading) {
     return <PublicLoadingState label="Loading request page..." />;
@@ -23,12 +23,14 @@ export function PublicBusinessRequestPage() {
           business={business}
           tenantSlug={tenantSlug}
           items={items}
+          preferBooking={siteModel.requestLabel === "Book Now"}
           theme={siteModel.theme}
-          headline={siteModel.serviceLed ? "Send a booking or consultation request" : "Place an order or send a request"}
+          headline={siteModel.requestLabel === "Book Now" ? "Send a booking request" :
+            siteModel.requestLabel === "Order Now" ? "Place an order or send a request" : "Send a request"}
           description={
-            siteModel.serviceLed
-              ? "Use this dedicated request page to submit booking requests, service inquiries, or item-linked actions without crowding the homepage."
-              : "Use this dedicated request page to place orders, ask about items, or send structured customer requests in one clean flow."
+            siteModel.canBook
+              ? "Choose an offer to book or send a general inquiry."
+              : "Choose an item or send a general inquiry."
           }
         />
       </div>

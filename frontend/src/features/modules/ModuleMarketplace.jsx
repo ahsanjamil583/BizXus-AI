@@ -2,12 +2,9 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  Cpu,
   Info,
-  Layers,
   Puzzle,
   RefreshCw,
-  ShieldCheck,
   Sparkles,
   TrendingUp,
   Zap,
@@ -15,7 +12,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 
-import { Alert, Badge, Card, EmptyState, IconTile } from "../../components/ui/index.jsx";
+import { Alert, Badge, IconTile } from "../../components/ui/index.jsx";
 import { humanizeModuleCode, moduleMeta } from "../../utils/moduleMeta.js";
 import { useModules } from "../../context/ModuleContext.jsx";
 import { useTenant } from "../../context/TenantContext.jsx";
@@ -26,25 +23,18 @@ import { BusinessSetupRequired, OWNER_IMAGES, OwnerHero } from "../dashboard/own
 import { EASE } from "../../components/ui/motion.jsx";
 
 export function ModuleMarketplace() {
-  const { selectedTenant, refreshTenants, selectTenant } = useTenant();
-  const { tenantModules, tenantPlan, availablePlans, refreshTenantModules, isLoadingModules } = useModules();
+  const { selectedTenant, refreshTenants } = useTenant();
+  const { tenantModules, refreshTenantModules, isLoadingModules, modulesLoadFailed } = useModules();
   const [categories, setCategories] = useState([]);
   const [busyModule, setBusyModule] = useState("");
   const [serverError, setServerError] = useState("");
   const [serverMessage, setServerMessage] = useState("");
   const [activeCategoryFilter, setActiveCategoryFilter] = useState("all"); // 'all' | 'enabled' | 'suggested' | <category>
-  const [showPlanDetails, setShowPlanDetails] = useState(false);
   const [expandedTechDetails, setExpandedTechDetails] = useState({});
 
   useEffect(() => {
     getPublicBusinessCategories().then(setCategories).catch(() => setCategories([]));
   }, []);
-
-  useEffect(() => {
-    if (selectedTenant?.id) {
-      refreshTenantModules(selectedTenant.id);
-    }
-  }, [selectedTenant?.id, refreshTenantModules]);
 
   const selectedCategory = useMemo(
     () => categories.find((category) => category.id === selectedTenant?.businessCategoryId),
@@ -92,20 +82,19 @@ export function ModuleMarketplace() {
 
   async function toggleModule(module) {
     if (!selectedTenant) return;
+    const wasEnabled = (module.tenantPreference || module.tenantStatus) === "enabled";
     setBusyModule(module.code);
     setServerError("");
     setServerMessage("");
     try {
-      const data =
-        module.tenantStatus === "enabled"
-          ? await disableTenantModule(selectedTenant.id, module.code)
-          : await enableTenantModule(selectedTenant.id, module.code);
-      const tenants = await refreshTenants();
-      const updatedTenant = tenants.find((tenant) => tenant.id === selectedTenant.id) || data.tenant;
-      selectTenant(updatedTenant);
-      await refreshTenantModules(selectedTenant.id);
+      if (wasEnabled) {
+        await disableTenantModule(selectedTenant.id, module.code);
+      } else {
+        await enableTenantModule(selectedTenant.id, module.code);
+      }
+      await Promise.all([refreshTenants({ background: true }), refreshTenantModules(selectedTenant.id)]);
       setServerMessage(
-        module.tenantStatus === "enabled"
+        wasEnabled
           ? `${module.name} disabled successfully.`
           : `${module.name} enabled successfully.`,
       );
@@ -119,7 +108,7 @@ export function ModuleMarketplace() {
   if (!selectedTenant) {
     return (
       <BusinessSetupRequired
-        feature="Add-on Features & Marketplace"
+        feature="Features & Modules"
         description="Toggle and customize modules for your business — POS Cashier register, WhatsApp AI co-pilot, automated receipt dispatch, and inventory analytics."
         icon={Puzzle}
         image={OWNER_IMAGES.modules}
@@ -137,28 +126,14 @@ export function ModuleMarketplace() {
     <section className="space-y-6">
       {/* Cinematic Hero */}
       <OwnerHero
-        eyebrow="Add-on Features & Tools"
+        eyebrow="Features & Modules"
         title={`Features for ${selectedTenant.name}`}
         description="Customize your workspace by turning on the tools you need — POS Cashier register, WhatsApp AI co-pilot, automated receipt dispatch, and inventory analytics."
         image={OWNER_IMAGES.modules}
         stats={[
           { label: "Active Tools", value: enabledCount },
           { label: "Total Available", value: tenantModules.length },
-          { label: "Active Tier", value: tenantPlan?.name || "Free" },
         ]}
-        actions={
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setShowPlanDetails((v) => !v)}
-              className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-bold text-hero-work shadow-[0_14px_30px_-12px_rgba(3,10,26,0.7)] transition hover:bg-sky-50 active:scale-95"
-            >
-              <ShieldCheck size={14} className="text-brand" />
-              <span>{showPlanDetails ? "Hide Plan Details" : "Review Plan Access"}</span>
-              {showPlanDetails ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-            </button>
-          </div>
-        }
       />
 
       {serverMessage ? (
@@ -183,69 +158,11 @@ export function ModuleMarketplace() {
         </motion.div>
       ) : null}
 
-      {/* Plan Details (Progressive Disclosure) */}
-      <AnimatePresence>
-        {showPlanDetails && availablePlans.length ? (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.35, ease: EASE }}
-            className="overflow-hidden"
-          >
-            <div className="rounded-2xl border border-line bg-white p-5 shadow-card sm:p-6">
-              <div className="mb-4 flex items-center justify-between">
-                <div>
-                  <h2 className="text-base font-bold text-ink">Subscription & Module Quota</h2>
-                  <p className="mt-0.5 text-xs text-muted">
-                    All tools in BizXus are fully unlocked for your business.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowPlanDetails(false)}
-                  className="rounded-lg p-1 text-muted hover:bg-surface hover:text-ink"
-                >
-                  <ChevronUp size={16} />
-                </button>
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {availablePlans.map((plan) => {
-                  const active = tenantPlan?.code === plan.code;
-                  return (
-                    <div
-                      key={plan.code}
-                      className={`relative rounded-2xl border p-4.5 transition ${
-                        active
-                          ? "border-brand bg-blue-50/40 ring-2 ring-brand/20 shadow-sm"
-                          : "border-line bg-surface hover:bg-white"
-                      }`}
-                    >
-                      {active ? (
-                        <span className="absolute -top-2.5 right-4 rounded-full bg-brand px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white shadow-xs">
-                          Active Plan
-                        </span>
-                      ) : null}
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="text-base font-bold text-ink">{plan.name}</div>
-                        <Badge tone="green">{plan.priceLabel || "Free"}</Badge>
-                      </div>
-                      <p className="mt-2 text-xs leading-relaxed text-muted">{plan.description}</p>
-                      {active ? (
-                        <div className="mt-3 flex items-center gap-1.5 text-xs font-bold text-brand">
-                          <Check size={14} strokeWidth={3} />
-                          <span>Included in your workspace</span>
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
+      {modulesLoadFailed && (
+        <Alert tone="error">
+          Unable to load feature settings. <button type="button" className="underline" onClick={() => refreshTenantModules(selectedTenant.id).catch(() => {})}>Retry</button>
+        </Alert>
+      )}
 
       {/* Suggested for Category */}
       {selectedCategory ? (
@@ -377,6 +294,7 @@ export function ModuleMarketplace() {
           {filteredModules.map((module) => {
             const suggested = selectedCategory?.suggestedModules?.includes(module.code);
             const enabled = module.tenantStatus === "enabled";
+            const turnedOn = (module.tenantPreference || module.tenantStatus) === "enabled";
             const meta = moduleMeta(module.code);
             const hasTechDetails =
               module.dependencies?.length || module.blockingDependents?.length || module.category;
@@ -448,7 +366,7 @@ export function ModuleMarketplace() {
                             </div>
                             <div className="flex gap-2">
                               <dt className="w-24 shrink-0 font-bold text-subtle">Access</dt>
-                              <dd className="font-medium text-emerald-700">Unlocked & Free</dd>
+                              <dd className="font-medium text-ink">{module.enabledByDefault === false ? "Requires explicit activation" : "Enabled by default"}</dd>
                             </div>
                             {module.dependencies?.length ? (
                               <div className="flex gap-2">
@@ -476,7 +394,7 @@ export function ModuleMarketplace() {
                 {/* Footer Action */}
                 <div className="mt-4 flex items-center justify-between border-t border-line-soft pt-3">
                   <span className="text-[11px] font-medium text-subtle">
-                    {enabled ? "Active in your navigation" : "Ready to activate"}
+                    {enabled ? "Enabled" : turnedOn ? "Unavailable dependency" : "Available to enable"}
                   </span>
 
                   <button
@@ -494,7 +412,7 @@ export function ModuleMarketplace() {
                         <RefreshCw size={13} className="animate-spin" />
                         <span>Updating...</span>
                       </>
-                    ) : enabled ? (
+                    ) : turnedOn ? (
                       <>
                         <span>Turn Off</span>
                       </>
@@ -519,7 +437,7 @@ export function ModuleMarketplace() {
           </div>
           <div className="mt-3 text-base font-bold text-ink">No features in this category</div>
           <p className="mt-1 text-xs text-muted max-w-sm mx-auto">
-            Try switching to "All Tools" to view every available add-on feature.
+            Try switching to &ldquo;All Tools&rdquo; to view every available add-on feature.
           </p>
         </div>
       ) : null}

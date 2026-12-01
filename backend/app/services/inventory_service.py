@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from bson import ObjectId
@@ -83,6 +83,7 @@ async def _create_movement(
     item: dict[str, Any],
     variant_index: int | None,
     actor_user_id: ObjectId | None = None,
+    *, session=None,
 ) -> dict[str, Any]:
     db = get_database()
     now = datetime.now(timezone.utc)
@@ -101,7 +102,7 @@ async def _create_movement(
         "actorUserId": actor_user_id,
         "createdAt": now,
     }
-    movement["_id"] = (await db.inventory_movements.insert_one(movement)).inserted_id
+    movement["_id"] = (await db.inventory_movements.insert_one(movement, **({"session": session} if session is not None else {}))).inserted_id
     return movement
 
 
@@ -146,10 +147,11 @@ async def _notify_low_stock_if_needed(tenant_id: ObjectId, item: dict[str, Any])
         return
 
 
-async def _adjust_stock(db, tenant_id, item_id, variant_index, quantity, operation):
+async def _adjust_stock(db, tenant_id, item_id, variant_index, quantity, operation, *, session=None):
     """Compare-and-swap stock so concurrent orders cannot overwrite each other."""
+    db_options = {"session": session} if session is not None else {}
     for _ in range(8):
-        item = await db.items.find_one({"_id": item_id, "tenantId": tenant_id})
+        item = await db.items.find_one({"_id": item_id, "tenantId": tenant_id}, **db_options)
         if not item:
             raise HTTPException(status_code=409, detail="An ordered item no longer exists.")
         if variant_index is None:
@@ -189,18 +191,19 @@ async def _adjust_stock(db, tenant_id, item_id, variant_index, quantity, operati
             query["status"] = {"$ne": "archived"}
         result = await db.items.update_one(query, {
             "$inc": increments, "$set": {"updatedAt": datetime.now(timezone.utc)},
-        })
+        }, **db_options)
         if result.matched_count:
             return increments
     raise HTTPException(status_code=409, detail="Stock changed during this request. Please retry.")
 
 
-async def _change_transaction_stock(transaction, operation, actor_user_id=None):
+async def _change_transaction_stock(transaction, operation, actor_user_id=None, *, session=None):
     if transaction.get("transactionType") != "order":
         return transaction
     db = get_database()
     query = {"_id": transaction["_id"], "tenantId": transaction["tenantId"]}
-    current = await db.transactions.find_one(query)
+    db_options = {"session": session} if session is not None else {}
+    current = await db.transactions.find_one(query, **db_options)
     if not current:
         raise HTTPException(status_code=404, detail="Transaction not found.")
     previous_status = current.get("inventoryStatus")
@@ -213,7 +216,7 @@ async def _change_transaction_stock(transaction, operation, actor_user_id=None):
     if operation == "deduct" and previous_status in {"deducted", "not_required"}:
         return current
     if operation == "deduct" and previous_status != "reserved":
-        current = await _change_transaction_stock(current, "reserve", actor_user_id)
+        current = await _change_transaction_stock(current, "reserve", actor_user_id, **db_options)
         if current.get("inventoryStatus") == "not_required":
             return current
         previous_status = current.get("inventoryStatus")
@@ -223,6 +226,7 @@ async def _change_transaction_stock(transaction, operation, actor_user_id=None):
     claim = await db.transactions.update_one(
         {**query, "inventoryStatus": previous_status, "inventoryOperation": {"$exists": False}},
         {"$set": {"inventoryOperation": operation, "inventoryUpdatedAt": datetime.now(timezone.utc)}},
+        **db_options,
     )
     if not claim.matched_count:
         raise HTTPException(status_code=409, detail="This order is being updated. Please reload.")
@@ -236,7 +240,7 @@ async def _change_transaction_stock(transaction, operation, actor_user_id=None):
                 # sheet. There is no catalog row behind it, so there is no stock to move.
                 continue
             item_id = _line_item_id(line)
-            item = await db.items.find_one({"_id": item_id, "tenantId": current["tenantId"]})
+            item = await db.items.find_one({"_id": item_id, "tenantId": current["tenantId"]}, **db_options)
             if not item:
                 raise HTTPException(status_code=409, detail="An ordered item no longer exists.")
             if not _requires_stock(item, line):
@@ -253,13 +257,13 @@ async def _change_transaction_stock(transaction, operation, actor_user_id=None):
         movements = []
         for (item_id, variant_index), (line, item, quantity) in lines.items():
             increments = await _adjust_stock(
-                db, current["tenantId"], item_id, variant_index, quantity, stock_operation,
+                db, current["tenantId"], item_id, variant_index, quantity, stock_operation, **db_options,
             )
             applied.append((item_id, increments))
             movement = await _create_movement(
                 current["tenantId"], current, line,
                 "release" if operation == "restore" else operation,
-                quantity, item, variant_index, actor_user_id,
+                quantity, item, variant_index, actor_user_id, **db_options,
             )
             movement_ids.append(movement["_id"])
             movements.append(movement)
@@ -272,8 +276,11 @@ async def _change_transaction_stock(transaction, operation, actor_user_id=None):
             "$set": {"inventoryStatus": next_status, "inventoryUpdatedAt": now, "updatedAt": now},
             "$unset": {"inventoryOperation": ""},
             "$push": {"inventoryMovements": {"$each": movements}},
-        })
+        }, **db_options)
     except Exception:
+        if session is not None:
+            # MongoDB aborts the whole cart, order and inventory transaction.
+            raise
         # Undo only this request's deltas; never restore stale absolute quantities.
         try:
             for item_id, increments in reversed(applied):
@@ -291,14 +298,14 @@ async def _change_transaction_stock(transaction, operation, actor_user_id=None):
         raise
     if operation == "deduct":
         for item_id, _ in applied:
-            item = await db.items.find_one({"_id": item_id, "tenantId": current["tenantId"]})
+            item = await db.items.find_one({"_id": item_id, "tenantId": current["tenantId"]}, **db_options)
             if item:
                 await _notify_low_stock_if_needed(current["tenantId"], item)
-    return await db.transactions.find_one(query) or current
+    return await db.transactions.find_one(query, **db_options) or current
 
 
-async def reserve_transaction_stock(transaction, actor_user_id=None):
-    return await _change_transaction_stock(transaction, "reserve", actor_user_id)
+async def reserve_transaction_stock(transaction, actor_user_id=None, *, session=None):
+    return await _change_transaction_stock(transaction, "reserve", actor_user_id, session=session)
 
 
 async def release_transaction_stock(transaction, actor_user_id=None):
@@ -333,3 +340,89 @@ async def get_inventory_movements_for_transaction(tenant_id: ObjectId, transacti
     db = get_database()
     cursor = db.inventory_movements.find({"tenantId": tenant_id, "transactionId": transaction_id}).sort("createdAt", -1)
     return [serialize_document(row) async for row in cursor]
+
+
+async def recover_stale_inventory_operation(
+    transaction_id: ObjectId,
+    *,
+    stale_seconds: int = 300,
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
+    """Safely finish or roll back an interrupted inventory operation after a process crash.
+
+    Inspects persisted ``inventory_movements`` per item/variant so items already released
+    before a crash are never released twice, while remaining items are cleanly finished.
+    """
+    db = get_database()
+    current_time = now or datetime.now(timezone.utc)
+    cutoff = current_time - timedelta(seconds=max(stale_seconds, 0))
+    order = await db.transactions.find_one(
+        {
+            "_id": transaction_id,
+            "inventoryOperation": {"$in": ["reserve", "restore", "reconciliation_required"]},
+            "$or": [
+                {"inventoryUpdatedAt": {"$lte": cutoff}},
+                {"inventoryUpdatedAt": {"$exists": False}, "updatedAt": {"$lte": cutoff}},
+            ],
+        }
+    )
+    if not order:
+        return None
+
+    op = order.get("inventoryOperation")
+    # Claim recovery atomically using inventoryOperation transition so two workers cannot race.
+    claimed = await db.transactions.find_one_and_update(
+        {"_id": order["_id"], "inventoryOperation": op},
+        {"$set": {"inventoryOperation": f"recovering_{op}", "inventoryUpdatedAt": current_time}},
+    )
+    if not claimed:
+        return None
+
+    movements = await db.inventory_movements.find(
+        {"tenantId": order["tenantId"], "transactionId": order["_id"]}
+    ).to_list(length=None)
+    net_reserved: dict[tuple[ObjectId, int | None], float] = {}
+    for mv in movements:
+        key = (mv["itemId"], mv.get("variantIndex"))
+        qty = float(mv.get("quantity", 0) or 0)
+        mv_type = mv.get("movementType")
+        if mv_type == "reserve":
+            net_reserved[key] = net_reserved.get(key, 0.0) + qty
+        elif mv_type in {"release", "deduct"}:
+            net_reserved[key] = net_reserved.get(key, 0.0) - qty
+
+    try:
+        # Recover by releasing any net-still-reserved quantities for interrupted reserve/restore.
+        for line in order.get("items") or []:
+            if not line.get("itemId"):
+                continue
+            item_id = _line_item_id(line)
+            item = await db.items.find_one({"_id": item_id, "tenantId": order["tenantId"]})
+            if not item or not _requires_stock(item, line):
+                continue
+            variant_index = _get_variant_index(item, line)
+            key = (item_id, variant_index)
+            remaining = round(net_reserved.get(key, 0.0), 6)
+            if remaining > 0 and (op == "restore" or (op == "reserve" and order.get("status") == "cancelled") or op == "reconciliation_required"):
+                await _adjust_stock(db, order["tenantId"], item_id, variant_index, remaining, "release")
+                await _create_movement(order["tenantId"], order, line, "release", remaining, item, variant_index, None)
+                net_reserved[key] = 0.0
+
+        still_reserved = any(round(val, 6) > 0 for val in net_reserved.values())
+        next_inv_status = "reserved" if still_reserved else "released"
+        if not movements and order.get("inventoryStatus") in {"reserved", "deducted", "released", "not_required"}:
+            next_inv_status = order["inventoryStatus"]
+        await db.transactions.update_one(
+            {"_id": order["_id"], "inventoryOperation": f"recovering_{op}"},
+            {
+                "$set": {"inventoryStatus": next_inv_status, "inventoryUpdatedAt": current_time, "updatedAt": current_time},
+                "$unset": {"inventoryOperation": ""},
+            },
+        )
+        return await db.transactions.find_one({"_id": order["_id"]})
+    except Exception:
+        await db.transactions.update_one(
+            {"_id": order["_id"], "inventoryOperation": f"recovering_{op}"},
+            {"$set": {"inventoryOperation": "reconciliation_required", "inventoryUpdatedAt": datetime.now(timezone.utc)}},
+        )
+        raise

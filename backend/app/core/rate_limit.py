@@ -75,6 +75,11 @@ RATE_LIMIT_RULES: tuple[RateLimitRule, ...] = (
         methods=frozenset({"POST"}),
         pattern=re.compile(r"/(auth/login|auth/register|auth/password|auth/otp|auth/profile/email|auth/personal-profile/email)"),
     ),
+    RateLimitRule(
+        name="chat_stripe_payment", max_requests=20, window_seconds=60, shared=True,
+        methods=frozenset({"POST"}),
+        pattern=re.compile(r"/(?:customer|public/businesses/[^/]+)/transactions/[^/]+/(?:stripe-checkout(?:/sync)?|chat-payment/cancel)$"),
+    ),
     # Starting, verifying or resending a payment code. The challenge's own attempt
     # counter is the real control; this stops a script from burning through codes.
     RateLimitRule(
@@ -92,7 +97,7 @@ RATE_LIMIT_RULES: tuple[RateLimitRule, ...] = (
         window_seconds=60,
         shared=True,
         methods=frozenset({"POST"}),
-        pattern=re.compile(r"/customer/businesses/[^/]+/chat/messages$"),
+        pattern=re.compile(r"/customer/(?:businesses/[^/]+/)?chat/messages$"),
     ),
 )
 

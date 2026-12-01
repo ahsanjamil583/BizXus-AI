@@ -92,7 +92,7 @@ const COMMITMENTS = [
   {
     icon: Lock,
     title: "Your storefront link is yours",
-    text: "Republish it, rename it, or move on. You are never locked into a plan to keep what you built.",
+    text: "Republish or rename your storefront as your business changes.",
   },
   {
     icon: ShieldCheck,
@@ -138,7 +138,7 @@ const FAQ = [
   },
   {
     q: "What does it cost to start?",
-    a: "You can create your business and publish a storefront on the free plan. Paid plans add the AI assistant, WhatsApp automation and advanced reporting.",
+    a: "Businesses can create a storefront and use the available platform features. You can choose which features to enable and connect the integrations you use.",
   },
   {
     q: "Does it work for services, not just products?",
@@ -489,7 +489,7 @@ export function LandingPage() {
               Put your business online today
             </h2>
             <p className="mx-auto mt-4 max-w-xl text-base leading-8 text-hero-muted md:text-lg">
-              Create your storefront on the free plan and see how it feels before you pay
+              Create your storefront and choose the tools your business needs
               anything.
             </p>
 

@@ -365,19 +365,6 @@ class TrustedProxyTests(unittest.TestCase):
         )
 
 
-class ModulePlanLookupTests(unittest.TestCase):
-    def test_the_plan_is_read_from_where_it_is_stored(self):
-        """planCode lives under tenant.settings. Reading the top level made every tenant
-        evaluate as starter: paid tenants got spurious 402s, and the AI modules, which
-        declare no starter entry, stayed unlimited for everyone."""
-        import inspect
-
-        from app.core import module_guard
-
-        source = inspect.getsource(module_guard.ensure_tenant_module_usage_available)
-        self.assertIn('(tenant.get("settings") or {}).get("planCode")', source)
-
-
 class RegistrationPhoneTests(unittest.TestCase):
     """The cashier path was taught not to write an empty phone into a unique sparse
     index; business registration was the twin that kept doing it."""

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
-import { DynamicTable } from "../../components/dynamic/DynamicTable.jsx";
+import { CustomFieldValues } from "../../components/dynamic/CustomFieldValues.jsx";
 import { useModules } from "../../context/ModuleContext.jsx";
 import { useTenant } from "../../context/TenantContext.jsx";
 import { getCustomFields } from "../../services/customFieldApi.js";
@@ -12,6 +12,10 @@ import { getApiErrorMessage } from "../../services/apiError.js";
 export function ItemDetailPage() {
   const { itemId } = useParams();
   const { selectedTenant } = useTenant();
+  return <ItemDetail key={JSON.stringify([selectedTenant?.id, itemId])} itemId={itemId} selectedTenant={selectedTenant} />;
+}
+
+function ItemDetail({ itemId, selectedTenant }) {
   const { hasModule, isLoadingModules } = useModules();
   const itemsModuleEnabled = hasModule("items");
   const [item, setItem] = useState(null);
@@ -34,7 +38,7 @@ export function ItemDetailPage() {
         getCustomFields(selectedTenant.id, { moduleCode: "items", entityType: "item" }),
       ]);
       setItem(itemData);
-      setFields(fieldData.filter((field) => field.isActive));
+      setFields(fieldData.filter((field) => field.isActive !== false));
     } catch (requestError) {
       setError(getApiErrorMessage(requestError, "Unable to load item."));
     } finally {
@@ -144,7 +148,7 @@ export function ItemDetailPage() {
             )}
           </Card>
           <Card title="Custom Fields">
-            <DynamicTable fields={fields} rows={[item.customFields || {}]} />
+            <CustomFieldValues entries={fields.map((field) => ({ ...field, value: item.customFields?.[field.key] }))} />
           </Card>
           {item.variants?.length ? (
             <Card title="Variants">

@@ -34,6 +34,11 @@ class GatewayCheckoutRequest(BaseModel):
 
 class StripePaymentSyncRequest(BaseModel):
     sessionId: str = Field(default="", max_length=200)
+    orderAccessToken: str = Field(default="", max_length=1500)
+
+
+class ChatPaymentCancelRequest(BaseModel):
+    orderAccessToken: str = Field(default="", max_length=1500)
 
 
 class PaymentRecordRequest(BaseModel):

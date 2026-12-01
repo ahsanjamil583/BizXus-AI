@@ -6,7 +6,6 @@ import { Link } from "react-router-dom";
 
 import { DynamicForm } from "../../components/dynamic/DynamicForm.jsx";
 import { DynamicTable } from "../../components/dynamic/DynamicTable.jsx";
-import { useModules } from "../../context/ModuleContext.jsx";
 import { useTenant } from "../../context/TenantContext.jsx";
 import { createCustomField, deleteCustomField, getCustomFields, updateCustomField, validateCustomValues } from "../../services/customFieldApi.js";
 import { SectionTitle } from "../../components/ui/SectionTitle.jsx";
@@ -14,7 +13,6 @@ import { getApiErrorMessage } from "../../services/apiError.js";
 import { Eye, Layers, Plus, Sparkles } from "lucide-react";
 import { BusinessSetupRequired, OWNER_IMAGES, OwnerHero } from "../dashboard/ownerUi.jsx";
 
-const BASIC_FIELD_LIMIT = 3;
 
 const moduleEntityMap = {
   customers: "customer",
@@ -128,6 +126,7 @@ const schema = Joi.object({
   maxValue: Joi.number().allow(null),
   order: Joi.number().integer().min(1).required(),
   showInTable: Joi.boolean(),
+  isPublic: Joi.boolean(),
   showInForm: Joi.boolean(),
 });
 
@@ -171,10 +170,15 @@ function categorySuggestionCode(selectedTenant) {
 
 export function CustomFieldsPage() {
   const { selectedTenant } = useTenant();
-  const { tenantPlan } = useModules();
-  const [fields, setFields] = useState([]);
+  return <TenantCustomFieldsPage key={selectedTenant?.id} selectedTenant={selectedTenant} />;
+}
+
+function TenantCustomFieldsPage({ selectedTenant }) {
   const [allFields, setAllFields] = useState([]);
   const [filters, setFilters] = useState({ moduleCode: "customers", entityType: "customer" });
+  const fields = useMemo(() => allFields.filter((field) =>
+    field.moduleCode === filters.moduleCode && field.entityType === filters.entityType
+  ), [allFields, filters]);
   const [previewValues, setPreviewValues] = useState({});
   const [validationResult, setValidationResult] = useState(null);
   const [editingField, setEditingField] = useState(null);
@@ -182,12 +186,10 @@ export function CustomFieldsPage() {
   const [serverMessage, setServerMessage] = useState("");
   const [serverError, setServerError] = useState("");
   const [isApplyingTemplate, setIsApplyingTemplate] = useState("");
+  const [pendingFieldId, setPendingFieldId] = useState("");
   const [activeTab, setActiveTab] = useState("fields");
 
-  const planCode = tenantPlan?.code || selectedTenant?.settings?.planCode || "starter";
-  const isBasicPlan = planCode === "starter";
   const activeFieldCount = allFields.filter((field) => field.isActive).length;
-  const basicLimitReached = isBasicPlan && activeFieldCount >= BASIC_FIELD_LIMIT;
 
   const form = useForm({
     resolver: joiResolver(schema),
@@ -207,6 +209,7 @@ export function CustomFieldsPage() {
       order: 1,
       showInTable: true,
       showInForm: true,
+      isPublic: false,
     },
   });
 
@@ -227,15 +230,11 @@ export function CustomFieldsPage() {
 
   useEffect(() => {
     if (selectedTenant?.id) {
-      refreshFields().catch(() => {});
-      refreshAllFields().catch(() => {});
+      refreshAllFields().catch((error) => {
+        setServerError(getApiErrorMessage(error, "Unable to load custom fields."));
+      });
     }
-  }, [selectedTenant?.id, filters.moduleCode, filters.entityType]);
-
-  async function refreshFields() {
-    const data = await getCustomFields(selectedTenant.id, filters);
-    setFields(data);
-  }
+  }, [selectedTenant?.id]);
 
   async function refreshAllFields() {
     const data = await getCustomFields(selectedTenant.id);
@@ -260,6 +259,7 @@ export function CustomFieldsPage() {
       order: Math.max(fields.length + 1, 1),
       showInTable: true,
       showInForm: true,
+      isPublic: false,
     });
   }
 
@@ -307,7 +307,7 @@ export function CustomFieldsPage() {
       order: values.order,
       showInTable: values.showInTable,
       showInForm: values.showInForm,
-      isActive: true,
+      isPublic: values.moduleCode === "items" && !["file", "reference"].includes(values.type) && Boolean(values.isPublic),
     };
   }
 
@@ -315,11 +315,6 @@ export function CustomFieldsPage() {
     if (!selectedTenant) return;
     setServerError("");
     setServerMessage("");
-    if (!editingField && basicLimitReached) {
-      setServerError(`Basic plan allows up to ${BASIC_FIELD_LIMIT} custom fields. Upgrade to AI Ordering or Full Agent for unlimited custom fields.`);
-      return;
-    }
-
     let payload;
     try {
       payload = buildPayload(values);
@@ -339,14 +334,13 @@ export function CustomFieldsPage() {
           order: payload.order,
           showInTable: payload.showInTable,
           showInForm: payload.showInForm,
-          isActive: true,
+          isPublic: payload.isPublic,
         });
       } else {
         await createCustomField(selectedTenant.id, payload);
       }
       resetBuilder(values.moduleCode, values.entityType);
       setFilters({ moduleCode: values.moduleCode, entityType: values.entityType });
-      await refreshFields();
       await refreshAllFields();
       setServerMessage(editingField ? "Custom field updated." : "Custom field created.");
     } catch (error) {
@@ -372,15 +366,26 @@ export function CustomFieldsPage() {
       maxValue: field.validation?.max ?? null,
       order: field.order || 1,
       showInTable: Boolean(field.showInTable),
-      showInForm: Boolean(field.showInForm),
+      showInForm: field.showInForm !== false,
+      isPublic: Boolean(field.isPublic),
     });
   }
 
-  async function disableField(fieldId) {
-    await deleteCustomField(selectedTenant.id, fieldId);
-    await refreshFields();
-    await refreshAllFields();
-    setServerMessage("Custom field disabled.");
+  async function toggleField(field) {
+    if (!selectedTenant || pendingFieldId) return;
+    setPendingFieldId(field.id);
+    setServerError("");
+    setServerMessage("");
+    try {
+      if (field.isActive) await deleteCustomField(selectedTenant.id, field.id);
+      else await updateCustomField(selectedTenant.id, field.id, { isActive: true });
+      await refreshAllFields();
+      setServerMessage(field.isActive ? "Custom field disabled." : "Custom field enabled.");
+    } catch (error) {
+      setServerError(getApiErrorMessage(error, "Unable to change custom field status."));
+    } finally {
+      setPendingFieldId("");
+    }
   }
 
   async function validatePreview() {
@@ -396,11 +401,6 @@ export function CustomFieldsPage() {
     if (!selectedTenant) return;
     setServerError("");
     setServerMessage("");
-    if (isBasicPlan && activeFieldCount + template.fields.length > BASIC_FIELD_LIMIT) {
-      setServerError(`Basic plan allows ${BASIC_FIELD_LIMIT} custom fields. Apply smaller templates or upgrade to AI Ordering / Full Agent.`);
-      return;
-    }
-
     setIsApplyingTemplate(template.code);
     try {
       let created = 0;
@@ -427,7 +427,6 @@ export function CustomFieldsPage() {
         });
         created += 1;
       }
-      await refreshFields();
       await refreshAllFields();
       setServerMessage(created ? `${template.label} template applied. ${created} field(s) created.` : `${template.label} fields already exist.`);
     } catch (error) {
@@ -480,7 +479,6 @@ export function CustomFieldsPage() {
         stats={[
           { label: "Active Fields", value: activeFieldCount },
           { label: "Active Scope", value: titleForTarget(filters.moduleCode) },
-          { label: "Field Limit", value: isBasicPlan ? `${activeFieldCount}/${BASIC_FIELD_LIMIT}` : "Unlimited" },
         ]}
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -507,11 +505,6 @@ export function CustomFieldsPage() {
         }
       />
 
-      {isBasicPlan ? (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
-          Basic plan includes up to {BASIC_FIELD_LIMIT} active custom fields. You are using {activeFieldCount}. Upgrade to AI Ordering or Full Agent for unlimited templates and fields.
-        </div>
-      ) : null}
       {serverMessage ? <div className="rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-xs text-green-700 shadow-sm">{serverMessage}</div> : null}
       {serverError ? <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700 shadow-sm">{serverError}</div> : null}
 
@@ -589,7 +582,8 @@ export function CustomFieldsPage() {
               editField(field);
               setActiveTab("builder");
             }}
-            disableField={disableField}
+            toggleField={toggleField}
+            pendingFieldId={pendingFieldId}
             resetBuilder={() => {
               resetBuilder();
               setActiveTab("builder");
@@ -656,8 +650,11 @@ export function CustomFieldsPage() {
 
           <div className="grid gap-3 md:grid-cols-3">
             <Check label="Required field" register={form.register("required")} />
-            <Check label="Show this field in forms" register={form.register("showInForm")} />
+            <Check label={watchedModule === "transactions" ? "Show in order and booking forms" : "Show this field in forms"} register={form.register("showInForm")} />
             <Check label="Show this field in tables" register={form.register("showInTable")} />
+            {watchedModule === "items" && !["file", "reference"].includes(watchedType) ? (
+              <Check label="Show to customers on product and service pages" register={form.register("isPublic")} />
+            ) : null}
           </div>
 
           {mode === "advanced" ? (
@@ -702,7 +699,7 @@ export function CustomFieldsPage() {
           ) : null}
 
           <div className="flex gap-2 pt-2">
-            <button className="flex-1 rounded-xl bg-brand px-5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-brand-700 active:scale-95 disabled:opacity-50" disabled={form.formState.isSubmitting || (!editingField && basicLimitReached)}>
+            <button className="flex-1 rounded-xl bg-brand px-5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-brand-700 active:scale-95 disabled:opacity-50" disabled={form.formState.isSubmitting}>
               {form.formState.isSubmitting ? "Saving..." : editingField ? "Update Field" : "Create Field"}
             </button>
             <button type="button" className="rounded-xl border border-line px-4 py-2.5 text-xs font-semibold text-ink hover:bg-surface" onClick={() => { resetBuilder(); setActiveTab("fields"); }}>
@@ -788,7 +785,7 @@ export function CustomFieldsPage() {
   );
 }
 
-function ExistingFields({ fields, filters, setFilters, editField, disableField, resetBuilder, applyTemplate }) {
+function ExistingFields({ fields, filters, setFilters, editField, toggleField, pendingFieldId, resetBuilder, applyTemplate }) {
   return (
     <div className="rounded-2xl border border-line bg-white p-5 shadow-card">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -796,7 +793,7 @@ function ExistingFields({ fields, filters, setFilters, editField, disableField, 
           <SectionTitle>Existing Fields</SectionTitle>
           <p className="mt-1 text-sm text-muted">Active and disabled fields for the selected area.</p>
         </div>
-        <select className="form-input sm:w-56" value={filters.moduleCode} onChange={(event) => setFilters({ moduleCode: event.target.value, entityType: moduleEntityMap[event.target.value] })}>
+        <select aria-label="Field area" className="form-input sm:w-56" value={filters.moduleCode} onChange={(event) => setFilters({ moduleCode: event.target.value, entityType: moduleEntityMap[event.target.value] })}>
           <option value="customers">Customer fields</option>
           <option value="items">Product / service fields</option>
           <option value="transactions">Order / booking fields</option>
@@ -838,29 +835,20 @@ function ExistingFields({ fields, filters, setFilters, editField, disableField, 
                       <span className="rounded-full bg-surface px-3 py-1">Type: {fieldTypes.find((type) => type.value === field.type)?.label || field.type}</span>
                       <span className="rounded-full bg-surface px-3 py-1">{field.showInForm ? "Shown in forms" : "Hidden from forms"}</span>
                       <span className="rounded-full bg-surface px-3 py-1">{field.showInTable ? "Shown in tables" : "Hidden from tables"}</span>
+                      {field.moduleCode === "items" ? <span className="rounded-full bg-surface px-3 py-1">{field.isPublic ? "Shown to customers when active" : "Owner only"}</span> : null}
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2 lg:justify-end">
-                    {field.isActive ? (
-                      <button type="button" className="rounded-xl border border-line px-3 py-1.5 text-sm font-semibold text-ink hover:bg-surface" onClick={() => editField(field)}>
-                        Edit
-                      </button>
-                    ) : null}
-                    {field.isActive ? (
-                      <button type="button" className="rounded-xl border border-line px-3 py-1.5 text-sm font-semibold text-ink hover:bg-surface" onClick={() => disableField(field.id)}>
-                        Disable
-                      </button>
-                    ) : null}
+                    <button type="button" className="rounded-xl border border-line px-3 py-1.5 text-sm font-semibold text-ink hover:bg-surface" onClick={() => editField(field)}>
+                      Edit
+                    </button>
                     <button
                       type="button"
-                      className="rounded-xl border border-red-100 px-3 py-1.5 text-sm font-semibold text-red-700 hover:bg-red-50"
-                      onClick={() => {
-                        if (window.confirm("Delete this custom field from active use? Existing saved data will not be removed.")) {
-                          disableField(field.id);
-                        }
-                      }}
+                      className="rounded-xl border border-line px-3 py-1.5 text-sm font-semibold text-ink hover:bg-surface disabled:opacity-50"
+                      disabled={Boolean(pendingFieldId)}
+                      onClick={() => toggleField(field)}
                     >
-                      Delete
+                      {pendingFieldId === field.id ? "Saving…" : field.isActive ? "Disable" : "Enable"}
                     </button>
                   </div>
                 </div>

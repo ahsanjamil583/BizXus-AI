@@ -321,7 +321,7 @@ export function BusinessSetupRequired({
         actions={
           <div className="flex flex-wrap items-center gap-3">
             <Link
-              to="/dashboard/business"
+              to="/dashboard/business?setup=business"
               className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-sky-500 px-5 py-3 text-sm font-black text-white shadow-[0_4px_20px_rgba(37,99,235,0.4)] transition hover:-translate-y-0.5 hover:shadow-sky-500/50"
             >
               <Rocket size={17} />

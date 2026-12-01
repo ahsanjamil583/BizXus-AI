@@ -16,7 +16,7 @@ export const SERIES_COLORS = {
   purple: "#1D4ED8",
   blue: "#1677FF",
   orange: "#FF9800",
-  green: "#2563EB",
+  green: "#0F766E",
   red: "#EF4444",
 };
 
@@ -62,25 +62,31 @@ function niceCeiling(value) {
  * `series`: [{ key, name, color, area? }]
  * `data`:   [{ label, [key]: number }]
  */
-export function AreaChart({ data = [], series = [], height = 240, formatValue = formatCompact, yTicks = 4 }) {
+export function AreaChart({
+  data = [], series = [], height = 240, formatValue = formatCompact, formatAxis = formatValue,
+  yTicks = 4, wholeNumbers = false, emptyMessage, label = "Trend chart",
+}) {
   const gradientId = useId();
   const [hover, setHover] = useState(null);
 
   const W = 720;
   const H = height;
-  const pad = { top: 16, right: 16, bottom: 30, left: 46 };
+  const pad = { top: 16, right: 24, bottom: 30, left: formatAxis === formatValue ? 46 : 84 };
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
 
-  const max = useMemo(() => {
-    const values = data.flatMap((row) => series.map((s) => Number(row[s.key] || 0)));
-    return niceCeiling(Math.max(...values, 0) || 1);
-  }, [data, series]);
+  const peak = useMemo(() => Math.max(0, ...data.flatMap(
+    (row) => series.map((s) => Number(row[s.key]) || 0),
+  )), [data, series]);
+  const increment = wholeNumbers ? Math.max(1, Math.ceil(peak / yTicks)) : niceCeiling(peak) / yTicks;
+  const tickCount = wholeNumbers ? Math.max(1, Math.ceil(peak / increment)) : yTicks;
+  const max = tickCount * increment;
+  const active = hover === null ? null : Math.min(hover, data.length - 1);
 
-  if (!data.length) {
+  if (!data.length || (emptyMessage && peak === 0)) {
     return (
       <div className="grid h-[200px] place-items-center rounded-xl bg-surface text-sm text-muted">
-        Not enough data to chart yet.
+        {emptyMessage || "Not enough data to chart yet."}
       </div>
     );
   }
@@ -88,7 +94,7 @@ export function AreaChart({ data = [], series = [], height = 240, formatValue = 
   const xAt = (i) => pad.left + (data.length === 1 ? plotW / 2 : (i / (data.length - 1)) * plotW);
   const yAt = (v) => pad.top + plotH - (Number(v || 0) / max) * plotH;
 
-  const ticks = Array.from({ length: yTicks + 1 }, (_, i) => (max / yTicks) * i);
+  const ticks = Array.from({ length: tickCount + 1 }, (_, i) => increment * i);
 
   return (
     <div className="w-full">
@@ -99,8 +105,18 @@ export function AreaChart({ data = [], series = [], height = 240, formatValue = 
         className="h-auto w-full"
         preserveAspectRatio="xMidYMid meet"
         role="img"
-        onMouseLeave={() => setHover(null)}
-        onMouseMove={(event) => {
+        aria-label={label}
+        tabIndex={0}
+        onFocus={() => setHover(0)}
+        onBlur={() => setHover(null)}
+        onPointerLeave={() => setHover(null)}
+        onKeyDown={(event) => {
+          const direction = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+          if (!direction) return;
+          event.preventDefault();
+          setHover((index) => Math.min(data.length - 1, Math.max(0, (index ?? 0) + direction)));
+        }}
+        onPointerMove={(event) => {
           const box = event.currentTarget.getBoundingClientRect();
           const ratio = ((event.clientX - box.left) / box.width) * W;
           const index = Math.round(((ratio - pad.left) / plotW) * (data.length - 1));
@@ -120,27 +136,27 @@ export function AreaChart({ data = [], series = [], height = 240, formatValue = 
         {ticks.map((tick) => (
           <g key={tick}>
             <line x1={pad.left} x2={W - pad.right} y1={yAt(tick)} y2={yAt(tick)} stroke={GRID} strokeWidth="1" />
-            <text x={pad.left - 8} y={yAt(tick) + 4} textAnchor="end" fontSize="11" fill={AXIS_TEXT} fontWeight="600">
-              {formatValue(tick)}
+            <text x={pad.left - 8} y={yAt(tick) + 4} textAnchor="end" fontSize="14" fill={AXIS_TEXT} fontWeight="600">
+              {formatAxis(tick)}
             </text>
           </g>
         ))}
 
         {/* x labels */}
         {data.map((row, i) => (
-          <text key={row.label ?? i} x={xAt(i)} y={H - 9} textAnchor="middle" fontSize="11" fill={AXIS_TEXT} fontWeight="600">
+          <text key={row.label ?? i} x={xAt(i)} y={H - 9} textAnchor="middle" fontSize="14" fill={AXIS_TEXT} fontWeight="600">
             {row.label}
           </text>
         ))}
 
         {/* hover guide */}
-        {hover !== null ? (
-          <line x1={xAt(hover)} x2={xAt(hover)} y1={pad.top} y2={pad.top + plotH} stroke={GRID} strokeWidth="2" />
+        {active !== null ? (
+          <line x1={xAt(active)} x2={xAt(active)} y1={pad.top} y2={pad.top + plotH} stroke={GRID} strokeWidth="2" />
         ) : null}
 
         {series.map((s) => {
           const points = data.map((row, i) => ({ x: xAt(i), y: yAt(row[s.key]) }));
-          const line = smoothPath(points);
+          const line = points.map((point, index) => `${index ? "L" : "M"} ${point.x} ${point.y}`).join(" ");
           const area = `${line} L ${points[points.length - 1].x} ${pad.top + plotH} L ${points[0].x} ${pad.top + plotH} Z`;
           return (
             <g key={s.key}>
@@ -151,7 +167,7 @@ export function AreaChart({ data = [], series = [], height = 240, formatValue = 
                   key={`${s.key}-${i}`}
                   cx={p.x}
                   cy={p.y}
-                  r={hover === i ? 5 : 3}
+                  r={active === i ? 5 : 3}
                   fill="#FFFFFF"
                   stroke={s.color}
                   strokeWidth="2.5"
@@ -168,12 +184,12 @@ export function AreaChart({ data = [], series = [], height = 240, formatValue = 
           <span key={s.key} className="inline-flex items-center gap-2 text-xs font-bold text-muted">
             <span className="h-2.5 w-2.5 rounded-full" style={{ background: s.color }} />
             {s.name}
-            {hover !== null ? (
-              <span className="font-extrabold text-ink">{formatValue(data[hover][s.key])}</span>
+            {active !== null ? (
+              <span className="font-extrabold text-ink">{formatValue(data[active][s.key])}</span>
             ) : null}
           </span>
         ))}
-        {hover !== null ? <span className="ml-auto text-xs font-bold text-subtle">{data[hover].label}</span> : null}
+        {active !== null ? <span className="ml-auto text-xs font-bold text-subtle">{data[active].label}</span> : null}
       </div>
     </div>
   );
@@ -205,7 +221,9 @@ export function ProgressRing({ value = 0, label, caption, color = SERIES_COLORS.
           />
         </svg>
         <div className="absolute inset-0 grid place-items-center">
-          <span className="text-xl font-extrabold text-ink">{pct}%</span>
+          <span className="text-xl font-extrabold text-ink" aria-label={value == null ? "Not enough data" : undefined}>
+            {value == null ? "N/A" : `${pct}%`}
+          </span>
         </div>
       </div>
       <div className="mt-2 text-sm font-bold text-ink">{label}</div>
@@ -233,7 +251,7 @@ export function RankedBarList({ items = [], formatValue = formatCompact, color =
             <div className="h-2 flex-1 overflow-hidden rounded-full bg-[#E9EDF5]">
               <div
                 className="h-full rounded-full transition-all duration-500"
-                style={{ width: `${Math.max(3, (Number(item.value || 0) / max) * 100)}%`, background: color }}
+                style={{ width: `${Math.max(0, (Number(item.value || 0) / max) * 100)}%`, background: color }}
               />
             </div>
             {item.caption ? <span className="shrink-0 text-[11px] font-semibold text-subtle">{item.caption}</span> : null}

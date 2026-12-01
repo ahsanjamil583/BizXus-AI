@@ -9,15 +9,23 @@ import { createPublicStripeCheckout, createPublicTransaction, getPublicBusiness,
 import { capitalize, formatTransactionLabel, formatTransactionSuccess, transactionTypeOptions } from "../../utils/transaction.js";
 import { buildPublicSiteModel, inferItemTransactionType, PublicLoadingState, PublicUnavailableState, PublicWebsiteFrame } from "./publicWebsiteShared.jsx";
 import { SectionTitle } from "../../components/ui/SectionTitle.jsx";
-import { getApiErrorMessage } from "../../services/apiError.js";
+import { CustomFieldValues } from "../../components/dynamic/CustomFieldValues.jsx";
+import { DynamicForm } from "../../components/dynamic/DynamicForm.jsx";
+import { getApiErrorMessage, getCustomFieldErrors } from "../../services/apiError.js";
 import { getPreviewBusiness, getPreviewItem } from "../../services/storefrontPreviewApi.js";
 import { ReadOnlyPreviewNotice, useStorefrontPreview } from "./storefrontPreviewContext.jsx";
 
 export function PublicItemPage() {
-  const isPreview = useStorefrontPreview();
   const { tenantSlug, itemId } = useParams();
+  return <PublicItemContent key={JSON.stringify([tenantSlug, itemId])} tenantSlug={tenantSlug} itemId={itemId} />;
+}
+
+function PublicItemContent({ tenantSlug, itemId }) {
+  const isPreview = useStorefrontPreview();
   const [business, setBusiness] = useState(null);
   const [item, setItem] = useState(null);
+  const [customValues, setCustomValues] = useState({});
+  const [customErrors, setCustomErrors] = useState([]);
   const [form, setForm] = useState({ customerName: "", customerPhone: "", customerEmail: "", quantity: 1, notes: "", transactionType: "auto", paymentMethod: "" });
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -45,9 +53,15 @@ export function PublicItemPage() {
     load();
   }, [isPreview, tenantSlug, itemId]);
 
+  const transactionFields = business?.transactionCustomFields || [];
+  const activeRequestType = form.transactionType === "auto" ? inferItemTransactionType(item) : form.transactionType;
+  const canPay = Boolean(item) && ["order", "booking_request"].includes(activeRequestType);
+  const paymentMethod = canPay ? form.paymentMethod || getDefaultPaymentMethod(business?.paymentOptions || {}) : null;
+
   async function submit(event) {
     event.preventDefault();
-    if (isPreview) return;
+    if (isPreview || !item) return;
+    setCustomErrors([]);
     setError("");
     setMessage("");
     try {
@@ -56,13 +70,14 @@ export function PublicItemPage() {
         customerPhone: form.customerPhone,
         customerEmail: form.customerEmail,
         transactionType: form.transactionType,
-        paymentMethod: form.paymentMethod || getDefaultPaymentMethod(business?.paymentOptions || {}),
+        paymentMethod,
         // Clamped like the customer pages; the API caps a line at 99 and rejects 0.
         items: [{ itemId, quantity: Math.max(1, Math.min(99, Math.floor(Number(form.quantity) || 1))) }],
         fulfillment: { type: "none", address: {} },
         notes: form.notes,
+        customFields: customValues,
       });
-      if ((form.paymentMethod || getDefaultPaymentMethod(business?.paymentOptions || {})) === "stripe_test") {
+      if (paymentMethod === "stripe_test") {
         setMessage("Opening Stripe Checkout...");
         const checkout = await createPublicStripeCheckout(tenantSlug, transaction.id, { orderAccessToken: transaction.paymentAccessToken });
         if (checkout.checkoutUrl) {
@@ -71,8 +86,11 @@ export function PublicItemPage() {
         }
       }
       setMessage(formatTransactionSuccess(transaction));
+      setCustomValues({});
     } catch (requestError) {
-      setError(getApiErrorMessage(requestError, "Unable to submit request."));
+      const fieldErrors = getCustomFieldErrors(requestError);
+      setCustomErrors(fieldErrors);
+      setError(fieldErrors.length ? "Check the highlighted fields." : getApiErrorMessage(requestError, "Unable to submit request."));
     }
   }
 
@@ -82,7 +100,6 @@ export function PublicItemPage() {
   }
 
   const siteModel = buildPublicSiteModel(business, item ? [item] : []);
-  const activeRequestType = form.transactionType === "auto" ? inferItemTransactionType(item) : form.transactionType;
 
   return (
     <PublicWebsiteFrame business={business} currentPage="catalog" siteModel={siteModel}>
@@ -97,9 +114,12 @@ export function PublicItemPage() {
             ) : (
               <div className="mt-5 h-80 rounded-[28px]" style={{ background: `linear-gradient(135deg, ${siteModel.theme.accent}18, ${siteModel.theme.secondary}12)` }} />
             )}
-            <p className="mt-6 text-sm font-semibold uppercase tracking-wide" style={{ color: siteModel.theme.accent }}>{item.itemType?.replace("_", " ")}</p>
+            <p className="mt-6 text-sm font-semibold uppercase tracking-wide" style={{ color: siteModel.theme.accent }}>{item.itemType === "package" ? "Bundle" : item.itemType?.replace("_", " ")}</p>
             <h1 className="mt-2 text-4xl font-semibold text-ink">{item.name}</h1>
             <p className="mt-4 text-base leading-7 text-muted">{item.description || "No description added."}</p>
+            {item.customFieldDetails?.length ? (
+              <div className="mt-5"><CustomFieldValues entries={item.customFieldDetails} /></div>
+            ) : null}
             <div className="mt-5 text-2xl font-semibold text-ink">{item.currency} {item.price}</div>
             {item.serviceDetails?.durationMinutes ? (
               <div className="mt-3 text-sm text-muted">
@@ -116,17 +136,22 @@ export function PublicItemPage() {
             <input className="form-input" required placeholder="Phone" value={form.customerPhone} onChange={(event) => setForm((current) => ({ ...current, customerPhone: event.target.value }))} />
             <input className="form-input" placeholder="Email" value={form.customerEmail} onChange={(event) => setForm((current) => ({ ...current, customerEmail: event.target.value }))} />
             <select className="form-input" value={form.transactionType} onChange={(event) => setForm((current) => ({ ...current, transactionType: event.target.value }))}>
-              {transactionTypeOptions.map((option) => (
+              {transactionTypeOptions.filter((option) => option.value !== "booking_request" || inferItemTransactionType(item) === "booking_request").map((option) => (
                 <option key={option.value} value={option.value}>{option.label}</option>
               ))}
             </select>
             <input className="form-input" min="1" type="number" value={form.quantity} onChange={(event) => setForm((current) => ({ ...current, quantity: event.target.value }))} />
-            <CustomerPaymentInstructions
-              compact
-              options={business?.paymentOptions || {}}
-              selectedMethod={form.paymentMethod || getDefaultPaymentMethod(business?.paymentOptions || {})}
-              onChange={(value) => setForm((current) => ({ ...current, paymentMethod: value }))}
-            />
+            {canPay ? (
+              <CustomerPaymentInstructions
+                compact
+                options={business?.paymentOptions || {}}
+                selectedMethod={paymentMethod}
+                onChange={(value) => setForm((current) => ({ ...current, paymentMethod: value }))}
+              />
+            ) : null}
+            {transactionFields.length ? (
+              <DynamicForm fields={transactionFields} values={customValues} onChange={setCustomValues} errors={customErrors} columns="single" />
+            ) : null}
             <textarea className="form-input min-h-24" placeholder="Notes" value={form.notes} onChange={(event) => setForm((current) => ({ ...current, notes: event.target.value }))} />
             <button className="w-full rounded-xl px-4 py-2 text-sm font-semibold text-white" style={{ backgroundColor: siteModel.theme.accent }}>
               Submit {capitalize(formatTransactionLabel(activeRequestType))}

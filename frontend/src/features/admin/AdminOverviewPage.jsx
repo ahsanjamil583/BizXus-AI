@@ -4,7 +4,6 @@ import {
   ArrowRight,
   Boxes,
   CheckCircle2,
-  CreditCard,
   LayoutDashboard,
   ShieldCheck,
   SquareStack,
@@ -13,7 +12,7 @@ import {
 } from "lucide-react";
 
 import { getAdminOverview } from "../../services/adminApi.js";
-import { AdminHeader, AdminHero, CountUp, Notice, Panel, Reveal, StatusPill, humanize, planLabel } from "./adminUi.jsx";
+import { AdminHeader, AdminHero, CountUp, Notice, Panel, Reveal, StatusPill, humanize } from "./adminUi.jsx";
 import { getApiErrorMessage } from "../../services/apiError.js";
 
 /**
@@ -153,13 +152,7 @@ export function AdminOverviewPage() {
       </Reveal>
 
       <Reveal delay={0.1}>
-        <div className="grid gap-4 xl:grid-cols-3">
-          <Breakdown
-            title="Plan mix"
-            icon={CreditCard}
-            rows={Object.entries(overview?.planBreakdown || {}).map(([code, count]) => ({ key: code, label: planLabel(code), value: count }))}
-            empty="No paid plans yet."
-          />
+        <div className="grid gap-4 xl:grid-cols-2">
           <Breakdown
             title="Busiest categories"
             icon={Tags}
@@ -202,7 +195,7 @@ export function AdminOverviewPage() {
                   <div className="min-w-0">
                     <div className="truncate text-sm font-bold text-ink">{tenant.name}</div>
                     <div className="truncate text-xs text-muted">
-                      {tenant.owner?.fullName || "No owner"} · {planLabel(tenant.settings?.planCode)}
+                      {tenant.owner?.fullName || "No owner"}
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">

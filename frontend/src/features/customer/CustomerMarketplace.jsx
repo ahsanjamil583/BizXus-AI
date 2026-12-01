@@ -577,7 +577,7 @@ export function CustomerMarketplace() {
                       <Package size={13} /> Products
                     </Link>
                     {business.enabledModuleCodes?.includes("ai_chat") ? (
-                      <Link to={`/customer/businesses/${business.slug}/chat`} className="ui-btn-secondary !py-2 !text-xs">
+                      <Link to={`/customer/businesses/${business.slug}/chat?scope=business`} className="ui-btn-secondary !py-2 !text-xs">
                         <Bot size={13} /> Ask AI
                       </Link>
                     ) : (

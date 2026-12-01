@@ -144,7 +144,7 @@ export function BusinessRegister() {
         ...(values.businessName ? { businessName: values.businessName } : {}),
       });
       setSession(session);
-      navigate("/dashboard/business");
+      navigate("/dashboard/business?setup=business", { state: { businessName: values.businessName } });
     } catch (error) {
       const message = getApiErrorMessage(error, "Registration failed.");
       if (error?.response?.status === 401 || /invalid verification code/i.test(message)) {

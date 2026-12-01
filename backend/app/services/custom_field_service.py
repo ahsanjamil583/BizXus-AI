@@ -1,8 +1,10 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from math import isfinite
 import re
 
 from bson import ObjectId
 from fastapi import HTTPException, status
+from pymongo.errors import DuplicateKeyError
 
 from app.core.object_ids import parse_object_id, serialize_document
 from app.core.permissions import get_owned_tenant_or_403
@@ -38,7 +40,7 @@ def _normalize_validation(validation: dict | None) -> dict:
 def _validate_value_against_field(field: dict, value, *, key_override: str | None = None, enforce_required: bool = True) -> list[dict]:
     key = key_override or field["key"]
     errors = []
-    is_empty = value is None or value == "" or value == []
+    is_empty = value is None or value == [] or (isinstance(value, str) and not value.strip())
 
     if enforce_required and field.get("required") and is_empty:
         return [{"key": key, "message": f"{field['label']} is required."}]
@@ -59,7 +61,7 @@ def _validate_value_against_field(field: dict, value, *, key_override: str | Non
             if max_len is not None and len(value) > int(max_len):
                 errors.append({"key": key, "message": f"{field['label']} is too long."})
     elif field_type == "number":
-        if not isinstance(value, int | float):
+        if type(value) not in (int, float) or (isinstance(value, float) and not isfinite(value)):
             errors.append({"key": key, "message": f"{field['label']} must be a number."})
         else:
             minimum = validation.get("min")
@@ -78,8 +80,12 @@ def _validate_value_against_field(field: dict, value, *, key_override: str | Non
         if not isinstance(value, list) or any(option not in field.get("options", []) for option in value):
             errors.append({"key": key, "message": f"{field['label']} contains invalid options."})
     elif field_type == "date":
-        if not isinstance(value, str) or not DATE_PATTERN.match(value):
-            errors.append({"key": key, "message": f"{field['label']} must use YYYY-MM-DD format."})
+        try:
+            if not isinstance(value, str) or not DATE_PATTERN.fullmatch(value):
+                raise ValueError
+            date.fromisoformat(value)
+        except ValueError:
+            errors.append({"key": key, "message": f"{field['label']} must be a valid date in YYYY-MM-DD format."})
     elif field_type == "file":
         if not isinstance(value, str | dict):
             errors.append({"key": key, "message": f"{field['label']} must be a file path or file object."})
@@ -93,6 +99,9 @@ def _validate_value_against_field(field: dict, value, *, key_override: str | Non
 def _validate_field_definition_payload(field: dict) -> None:
     if field["type"] not in SUPPORTED_FIELD_TYPES:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unsupported custom field type.")
+
+    if field.get("isPublic") and (field["entityType"] != "item" or field["type"] in {"file", "reference"}):
+        raise HTTPException(status_code=422, detail="Only product fields with displayable values can be shown to customers.")
 
     if field["type"] in {"select", "multi_select"} and not field.get("options"):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Select fields require options.")
@@ -126,7 +135,15 @@ async def list_custom_fields(tenant_id: str, user: dict, module_code: str | None
         query["entityType"] = entity_type
 
     cursor = db.custom_field_definitions.find(query).sort([("order", 1), ("createdAt", 1)])
-    return [serialize_document(field) async for field in cursor]
+    return [
+        {
+            **serialize_document(field),
+            "isActive": field.get("isActive", True),
+            "showInForm": field.get("showInForm", True),
+            "isPublic": is_public_item_definition(field),
+        }
+        async for field in cursor
+    ]
 
 
 async def _list_custom_fields_for_tenant_oid(tenant_oid: ObjectId, module_code: str | None = None, entity_type: str | None = None) -> list[dict]:
@@ -170,13 +187,17 @@ async def create_custom_field(tenant_id: str, payload, user: dict) -> dict:
         "validation": _normalize_validation(payload.validation),
         "showInTable": payload.showInTable,
         "showInForm": payload.showInForm,
+        "isPublic": payload.isPublic,
         "order": payload.order,
         "isActive": payload.isActive,
         "createdAt": now,
         "updatedAt": now,
     }
     _validate_field_definition_payload(field)
-    field["_id"] = (await db.custom_field_definitions.insert_one(field)).inserted_id
+    try:
+        field["_id"] = (await db.custom_field_definitions.insert_one(field)).inserted_id
+    except DuplicateKeyError as error:
+        raise HTTPException(status_code=409, detail="Custom field key already exists for this entity.") from error
     return serialize_document(field)
 
 
@@ -192,8 +213,8 @@ async def update_custom_field(tenant_id: str, field_id: str, payload, user: dict
 
     update = {"updatedAt": datetime.now(timezone.utc)}
     fields_set = payload.model_fields_set
-    for key in ["label", "required", "showInTable", "showInForm", "order", "isActive"]:
-        if key in fields_set:
+    for key in ["label", "required", "showInTable", "showInForm", "isPublic", "order", "isActive"]:
+        if key in fields_set and getattr(payload, key) is not None:
             update[key] = getattr(payload, key)
 
     if "defaultValue" in fields_set:
@@ -224,15 +245,51 @@ async def delete_custom_field(tenant_id: str, field_id: str, user: dict) -> dict
     return serialize_document(await db.custom_field_definitions.find_one({"_id": field_oid, "tenantId": tenant_oid}))
 
 
-async def validate_custom_values(tenant_id: str, module_code: str, entity_type: str, values: dict, user: dict) -> dict:
+async def validate_custom_values(
+    tenant_id: str, module_code: str, entity_type: str, values: dict, user: dict, *, form_only: bool = False,
+) -> dict:
     tenant_oid = parse_object_id(tenant_id, "tenantId")
     await get_owned_tenant_or_403(tenant_oid, user)
-    return await validate_custom_values_for_tenant_oid(tenant_oid, module_code, entity_type, values)
+    return await validate_custom_values_for_tenant_oid(tenant_oid, module_code, entity_type, values, form_only=form_only)
 
 
-async def validate_custom_values_for_tenant_oid(tenant_oid: ObjectId, module_code: str, entity_type: str, values: dict) -> dict:
+def is_public_item_definition(field: dict) -> bool:
+    if field.get("entityType") != "item" or field.get("type") in {"file", "reference"}:
+        return False
+    return bool(field.get("isPublic", field.get("showInPublic") is True or field.get("visibility") == "public"))
+
+
+async def list_public_item_fields(tenant_oid: ObjectId) -> list[dict]:
+    fields = await _list_custom_fields_for_tenant_oid(tenant_oid, entity_type="item")
+    return [field for field in fields if field.get("isActive") and is_public_item_definition(field)]
+
+
+def _visible_in_form(field: dict) -> bool:
+    return field.get("isActive", True) and field.get("showInForm", True)
+
+
+async def list_customer_transaction_fields(tenant_oid: ObjectId) -> list[dict]:
+    fields = await _list_custom_fields_for_tenant_oid(tenant_oid, "transactions", "transaction")
+    keys = ("id", "key", "label", "type", "required", "options", "order")
+    return [
+        {
+            **{key: field[key] for key in keys if key in field},
+            "isActive": True,
+            "showInForm": True,
+            "defaultValue": field.get("defaultValue"),
+        }
+        for field in fields if _visible_in_form(field)
+    ]
+
+
+async def validate_custom_values_for_tenant_oid(
+    tenant_oid: ObjectId, module_code: str, entity_type: str, values: dict, *, form_only: bool = False,
+) -> dict:
     fields = await _list_custom_fields_for_tenant_oid(tenant_oid, module_code, entity_type)
-    active_fields = [field for field in fields if field.get("isActive")]
+    active_fields = [
+        field for field in fields
+        if (_visible_in_form(field) if form_only else field.get("isActive", True))
+    ]
     errors = []
     normalized = {}
 

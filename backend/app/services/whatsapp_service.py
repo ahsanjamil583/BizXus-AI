@@ -30,6 +30,7 @@ from app.schemas.whatsapp_schema import (
 )
 from app.services.ai_chat_service import build_ai_reply, build_ai_turn, detect_language_mode, load_conversation_messages, save_message
 from app.services.business_notification_service import create_business_notification
+from app.services.knowledge_visibility import project_public_messages, sanitize_customer_messages
 
 HANDOFF_REPLY = "I have marked this conversation for owner handoff. The business team can review it from the dashboard."
 DEFAULT_FALLBACK_REPLY = "Sorry, main is waqt WhatsApp reply complete nahi kar pa raha. Business owner ko notify kar diya gaya hai."
@@ -402,12 +403,16 @@ async def process_whatsapp_inbound(
             }
         )
         if existing_log:
-            messages = await load_conversation_messages(conversation["_id"])
+            raw_messages = await load_conversation_messages(conversation["_id"])
+            safe_messages, _, latest_ai_restricted = await sanitize_customer_messages(raw_messages, tenant["_id"])
+            conv_view = serialize_document(conversation)
+            if latest_ai_restricted and conv_view:
+                conv_view["summary"] = ""
             return {
                 "tenant": serialize_document(tenant),
                 "settings": serialize_whatsapp_settings(integration, tenant),
-                "conversation": serialize_document(conversation),
-                "messages": messages,
+                "conversation": conv_view,
+                "messages": project_public_messages(safe_messages),
                 "reply": "",
                 "draftOrder": serialize_document(conversation.get("pendingOrderDraft")) or {},
                 "outboundLog": None,
@@ -429,7 +434,8 @@ async def process_whatsapp_inbound(
 
     language_mode = detect_language_mode(message_text)
     await save_message(conversation, tenant["_id"], "customer", message_text, intent="whatsapp_inbound", confidence=1.0)
-    recent_messages = await load_conversation_messages(conversation["_id"])
+    raw_history = await load_conversation_messages(conversation["_id"])
+    _, recent_messages, _ = await sanitize_customer_messages(raw_history, tenant["_id"])
 
     # `None` means "leave whatever is stored alone". Several branches below never run the
     # agent at all, and writing an empty dict from those destroyed a question the customer
@@ -537,7 +543,18 @@ async def process_whatsapp_inbound(
         },
     )
     conversation = await db.conversations.find_one({"_id": conversation["_id"]})
-    await save_message(conversation, tenant["_id"], "ai", ai_text, intent=reply_meta["intent"], confidence=reply_meta["confidence"], rag_sources=rag_sources, tool_calls=tool_calls)
+    await save_message(
+        conversation,
+        tenant["_id"],
+        "ai",
+        ai_text,
+        intent=reply_meta["intent"],
+        confidence=reply_meta["confidence"],
+        rag_sources=rag_sources,
+        tool_calls=tool_calls,
+        response_source=reply_meta.get("responseSource", ""),
+        knowledge_provenance="tracked" if rag_sources else "none_used",
+    )
 
     outbound_log = None
     outbound_error = ""
@@ -563,12 +580,16 @@ async def process_whatsapp_inbound(
                 {"$set": {"lastInboundAt": inbound_received_at, "lastWebhookStatus": "processed", "lastError": outbound_error, "updatedAt": now}},
             )
 
-    messages = await load_conversation_messages(conversation["_id"])
+    raw_messages = await load_conversation_messages(conversation["_id"])
+    safe_messages, _, latest_ai_restricted = await sanitize_customer_messages(raw_messages, tenant["_id"])
+    conv_view = serialize_document(conversation)
+    if latest_ai_restricted and conv_view:
+        conv_view["summary"] = ""
     return {
         "tenant": serialize_document(tenant),
         "settings": serialize_whatsapp_settings(integration, tenant),
-        "conversation": serialize_document(conversation),
-        "messages": messages,
+        "conversation": conv_view,
+        "messages": project_public_messages(safe_messages),
         "reply": ai_text,
         "draftOrder": serialize_document(conversation.get("pendingOrderDraft")) or {},
         "outboundLog": serialize_document(outbound_log) if outbound_log else None,
@@ -661,12 +682,9 @@ async def list_bridge_tenants(bridge_key: str) -> dict:
         tenant = await db.tenants.find_one({"_id": tenant_oid, "status": {"$ne": "suspended"}})
         if not tenant:
             continue
-        # The module gate is the admin's approval, so a business the admin has not
-        # approved for the WhatsApp agent never reaches the bridge.
-        enabled_module = await db.tenant_modules.find_one(
-            {"tenantId": tenant_oid, "moduleCode": "whatsapp_agent", "status": "enabled"}
-        )
-        if not enabled_module:
+        try:
+            await ensure_tenant_module_enabled(tenant_oid, "whatsapp_agent")
+        except HTTPException:
             continue
         tenants.append(
             {
@@ -687,6 +705,7 @@ async def process_bridge_status(payload: WhatsAppBridgeStatusRequest, bridge_tok
     if not integration:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid WhatsApp bridge token or tenant.")
 
+    await ensure_tenant_module_enabled(tenant_oid, "whatsapp_agent")
     now = datetime.now(timezone.utc)
     connected_number = normalize_phone(payload.connectedNumber)
     update_doc = {
@@ -723,6 +742,10 @@ async def process_bridge_inbound(payload: WhatsAppBridgeInboundRequest, bridge_t
     tenant = await db.tenants.find_one({"_id": tenant_oid})
     if not tenant:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Business not found for WhatsApp bridge.")
+
+    if tenant.get("status") in {"suspended", "archived", "inactive"}:
+        raise HTTPException(403, "Business is inactive.")
+    await ensure_tenant_module_enabled(tenant_oid, "whatsapp_agent")
 
     now = datetime.now(timezone.utc)
     connected_number = normalize_phone(payload.connectedNumber)

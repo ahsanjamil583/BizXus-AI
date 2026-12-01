@@ -48,7 +48,7 @@ export function BusinessLogin() {
       return;
     }
     const tenants = await getMyTenants().catch(() => []);
-    navigate(tenants.length ? "/dashboard" : "/dashboard/business");
+    navigate(tenants.length ? "/dashboard" : "/dashboard/business?setup=business");
   }
 
   async function submit(values) {

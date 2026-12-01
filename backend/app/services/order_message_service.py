@@ -159,6 +159,13 @@ async def whatsapp_is_reachable(tenant_id: ObjectId) -> tuple[bool, str]:
     """
     db = get_database()
     integration = await db.whatsapp_integrations.find_one({"tenantId": tenant_id})
+    from app.core.module_guard import ensure_tenant_module_enabled
+    from fastapi import HTTPException
+
+    try:
+        await ensure_tenant_module_enabled(tenant_id, "whatsapp_agent")
+    except HTTPException as exc:
+        return False, str(exc.detail)
     if not integration:
         return False, "no WhatsApp integration for this business"
     if str(integration.get("provider") or settings.whatsapp_provider).lower() == "mock":
@@ -171,21 +178,6 @@ async def whatsapp_is_reachable(tenant_id: ObjectId) -> tuple[bool, str]:
     if connection_status != "connected":
         return False, f"WhatsApp is {connection_status.replace('_', ' ')}"
     return True, ""
-
-
-async def whatsapp_budget_available(tenant_id: ObjectId) -> bool:
-    """Respect the tenant's monthly WhatsApp allowance.
-
-    A confirmation is worth less than a customer's reply going unanswered because the
-    allowance was spent on notifications.
-    """
-    try:
-        from app.core.module_guard import ensure_tenant_module_usage_available
-
-        await ensure_tenant_module_usage_available(tenant_id, "whatsapp_agent")
-        return True
-    except Exception:
-        return False
 
 
 # ------------------------------------------------------------------------ templates --
@@ -428,9 +420,6 @@ async def send_order_message(transaction: dict[str, Any], event: str, tenant: di
     if not reachable:
         # A normal outcome, not a failure: most businesses never pair a device.
         report["skipped"].append({"channel": CHANNEL_WHATSAPP, "reason": why_not})
-        return report
-    if not await whatsapp_budget_available(transaction["tenantId"]):
-        report["skipped"].append({"channel": CHANNEL_WHATSAPP, "reason": "monthly WhatsApp allowance is spent"})
         return report
     if not await _claim_delivery(transaction, event, CHANNEL_WHATSAPP, recipients["phone"]):
         report["skipped"].append({"channel": CHANNEL_WHATSAPP, "reason": "already sent"})

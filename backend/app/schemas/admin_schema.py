@@ -22,11 +22,6 @@ class AdminTenantUpdateRequest(BaseModel):
     websiteStatus: Literal["not_generated", "pending_review", "published", "unpublished", "rejected"] | None = None
 
 
-class AdminPackageUpgradeDecisionRequest(BaseModel):
-    status: Literal["approved", "rejected"]
-    note: str | None = Field(default="", max_length=500)
-
-
 class AdminWebsiteRequestDecisionRequest(BaseModel):
     status: Literal["approved", "rejected"]
     note: str | None = Field(default="", max_length=500)
@@ -43,5 +38,3 @@ class AdminModuleUpdateRequest(BaseModel):
     frontendRoutes: list[str] | None = None
     apiPrefix: str | None = None
     aiTools: list[str] | None = None
-    availability: dict | None = None
-    usageLimits: dict | None = None

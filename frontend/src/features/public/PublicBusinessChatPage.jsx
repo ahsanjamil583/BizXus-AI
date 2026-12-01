@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 
 import { BusinessAiChatExperience } from "../../components/chat/BusinessAiChatExperience.jsx";
 import { BusinessAiBasketPanel } from "../../components/chat/BusinessAiBasketPanel.jsx";
-import { createPublicOrder, getPublicChatState, sendPublicChatMessage, resolveUploadUrl } from "../../services/publicWebsiteApi.js";
+import { createPublicStripeCheckout, createPublicOrder, getPublicChatState, sendPublicChatMessage, resolveUploadUrl } from "../../services/publicWebsiteApi.js";
 import { buildPublicSiteModel, PublicLoadingState, PublicUnavailableState, PublicWebsiteFrame } from "./publicWebsiteShared.jsx";
+import { GuestChatPaymentPanel } from "../../components/chat/GuestChatPaymentPanel.jsx";
+import { getGuestChatPayment, rememberGuestChatPayment, needsChatStripe, stripeHostedUrl, eligibleChatPaymentMethods, resolveSelectedFulfillmentType } from "../../utils/chatPayment.js";
 import { getApiErrorMessage } from "../../services/apiError.js";
 
 const emptyReply = { tenant: null, conversation: null, messages: [], draftOrder: {} };
@@ -12,6 +14,8 @@ const emptyReply = { tenant: null, conversation: null, messages: [], draftOrder:
 export function PublicBusinessChatPage() {
   const { tenantSlug } = useParams();
   const storageKey = useMemo(() => `bizxus_public_chat_${tenantSlug}`, [tenantSlug]);
+  const pendingSubmit = useRef(false);
+  const [pendingPayment, setPendingPayment] = useState(() => getGuestChatPayment(tenantSlug));
   const [chatState, setChatState] = useState(emptyReply);
   const [messageText, setMessageText] = useState("");
   const [isSending, setIsSending] = useState(false);
@@ -19,7 +23,7 @@ export function PublicBusinessChatPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [draftQuantities, setDraftQuantities] = useState({});
-  const [checkout, setCheckout] = useState({ customerName: "", customerPhone: "", customerEmail: "", fulfillmentType: "", paymentMethod: "", addressLine1: "", city: "" });
+  const [checkout, setCheckout] = useState({ customerName: "", customerPhone: "", customerEmail: "", fulfillmentType: "", paymentMethod: "", addressLine1: "", city: "", customFields: {} });
 
   useEffect(() => {
     async function loadChat() {
@@ -34,6 +38,7 @@ export function PublicBusinessChatPage() {
       }
     }
 
+    setPendingPayment(getGuestChatPayment(tenantSlug));
     loadChat();
   }, [storageKey, tenantSlug]);
 
@@ -60,14 +65,25 @@ export function PublicBusinessChatPage() {
   }
 
   async function confirmPublicDraft() {
-    if (!chatState.draftOrder?.items?.length || chatState.draftOrder.canConfirm === false) return;
-    const fulfillmentType = checkout.fulfillmentType || (chatState.draftOrder.fulfillmentPreference?.type === "delivery" ? "delivery" : "pickup");
+    if (pendingSubmit.current || pendingPayment || !chatState.draftOrder?.items?.length || chatState.draftOrder.canConfirm === false) return;
+    const fulfillmentType = resolveSelectedFulfillmentType(checkout.fulfillmentType, chatState.tenant, chatState.draftOrder);
+    const compatibleMethods = eligibleChatPaymentMethods(chatState.tenant?.paymentOptions || {}, chatState.draftOrder.items || []);
+    const selectedPaymentMethod = compatibleMethods.some((m) => m.code === checkout.paymentMethod)
+      ? checkout.paymentMethod
+      : (compatibleMethods.some((m) => m.code === chatState.tenant?.paymentOptions?.defaultMethod)
+        ? chatState.tenant.paymentOptions.defaultMethod
+        : compatibleMethods[0]?.code || "");
+    const emailTrimmed = checkout.customerEmail.trim();
     if (!checkout.customerName.trim()) {
       setError("Unable to confirm order because customer name is missing.");
       return;
     }
     if (!checkout.customerPhone.trim()) {
       setError("Unable to confirm order because phone number is missing.");
+      return;
+    }
+    if (emailTrimmed && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrimmed)) {
+      setError("Enter a valid email address or leave email blank.");
       return;
     }
     if (fulfillmentType === "delivery" && !checkout.addressLine1.trim()) {
@@ -78,6 +94,22 @@ export function PublicBusinessChatPage() {
       setError("Unable to confirm order because city is missing.");
       return;
     }
+    if (!selectedPaymentMethod) {
+      setError("No compatible payment method is available for this order.");
+      return;
+    }
+    const customFields = (chatState.tenant?.transactionCustomFields || []).filter((f) => f.showInForm !== false);
+    const customPayload = {};
+    for (const field of customFields) {
+      const value = checkout.customFields?.[field.key] ?? field.defaultValue;
+      const isEmpty = value === undefined || value === null || value === "" || (Array.isArray(value) && value.length === 0);
+      if (field.required && isEmpty) {
+        setError(`Please provide ${field.label}.`);
+        return;
+      }
+      if (!isEmpty) customPayload[field.key] = value;
+    }
+    pendingSubmit.current = true;
     setIsConfirming(true);
     setError("");
     setNotice("");
@@ -85,10 +117,10 @@ export function PublicBusinessChatPage() {
       const order = await createPublicOrder(tenantSlug, {
         customerName: checkout.customerName.trim(),
         customerPhone: checkout.customerPhone.trim(),
-        customerEmail: checkout.customerEmail.trim(),
+        customerEmail: emailTrimmed,
         conversationId: chatState.conversation?.id || localStorage.getItem(storageKey),
         transactionType: chatState.draftOrder.transactionType || "auto",
-        paymentMethod: checkout.paymentMethod || chatState.tenant?.paymentOptions?.defaultMethod || undefined,
+        paymentMethod: selectedPaymentMethod,
         items: chatState.draftOrder.items.map((item) => ({
           itemId: item.itemId,
           // Clamped like the customer pages; the API caps a line at 99 and rejects 0.
@@ -103,14 +135,40 @@ export function PublicBusinessChatPage() {
           address: fulfillmentType === "delivery" ? { line1: checkout.addressLine1, city: checkout.city } : {},
         },
         notes: "Confirmed from public AI chat.",
-        customFields: {},
+        customFields: customPayload,
       });
       setNotice(`Your order has been confirmed. Order number: ${order.transactionNumber || order.id}.`);
-      const refreshed = await getPublicChatState(tenantSlug, chatState.conversation?.id || localStorage.getItem(storageKey));
-      setChatState(refreshed);
+      // Order creation succeeded; payment startup is a separate operation. Preserve
+      // the exact order capability before leaving the page, even if Stripe fails.
+      let payment = null;
+      if (needsChatStripe(order)) {
+        try {
+          payment = rememberGuestChatPayment(tenantSlug, order);
+          setPendingPayment(payment);
+        } catch {
+          setNotice(`Order ${order.transactionNumber || order.id} was created, but its payment reference is unavailable. Contact the business; do not submit the same order again.`);
+        }
+      }
+      try {
+        const refreshed = await getPublicChatState(tenantSlug, chatState.conversation?.id || localStorage.getItem(storageKey));
+        setChatState(refreshed);
+      } catch { setChatState(old => ({...old, draftOrder: {}})); }
+      if (payment) {
+        try {
+          const session = await createPublicStripeCheckout(tenantSlug, payment.id, {orderAccessToken: payment.token});
+          window.location.assign(stripeHostedUrl(session.checkoutUrl));
+        } catch (stripeErr) {
+          if (stripeErr?.response?.status === 422) {
+            setError(getApiErrorMessage(stripeErr, "Stripe could not accept this payment request. Cancel this unpaid order or contact the business."));
+          } else {
+            setNotice("Your order was created. Stripe could not open; use the payment panel to retry this same order.");
+          }
+        }
+      }
     } catch (requestError) {
       setError(getApiErrorMessage(requestError, "Something went wrong while creating your order. Please try again."));
     } finally {
+      pendingSubmit.current = false;
       setIsConfirming(false);
     }
   }
@@ -131,6 +189,7 @@ export function PublicBusinessChatPage() {
   return (
     <PublicWebsiteFrame business={business} currentPage="chat" siteModel={siteModel}>
       <div className="mx-auto max-w-7xl px-5 py-10">
+        {pendingPayment && <GuestChatPaymentPanel key={pendingPayment.id} slug={tenantSlug} payment={pendingPayment} onResolved={message => { setPendingPayment(null); setNotice(message); }} />}
         {/* A visitor with no account still gets a basket, held on the conversation. */}
         {chatState.basket?.kind ? (
           <div className="mb-4 max-w-md">
@@ -148,7 +207,7 @@ export function PublicBusinessChatPage() {
           draftOrder={draftOrder}
           draftQuantities={draftQuantities}
           error={error}
-          isConfirming={isConfirming}
+          isConfirming={isConfirming || Boolean(pendingPayment)}
           isSending={isSending}
           messageText={messageText}
           messages={chatState.messages || []}

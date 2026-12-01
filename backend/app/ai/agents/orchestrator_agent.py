@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import dataclasses
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from fastapi import HTTPException
+
+from app.ai.agents.basket import CartBasket
 from app.ai.agents.actions import (
     NO,
     NONE,
@@ -20,6 +24,7 @@ from app.ai.agents.actions import (
 )
 from app.ai.agents.actions import _line_label
 from app.ai.agents.state import AgentRunState
+from app.ai.agents.shopping_references import BROWSE, ReferenceResolution, reference_search_terms, resolve_shopping_references
 from app.core.item_views import customer_stock_snapshot
 from app.ai.agents.tools import (
     build_agent_meta,
@@ -28,8 +33,10 @@ from app.ai.agents.tools import (
     classify_message_intent,
     clean_customer_reply,
     detect_language_mode,
+    extract_budget_constraint,
     generate_agent_response,
     hydrate_tenant_category,
+    normalize_message_text,
     OWNER_CHANNELS,
     rank_matching_items,
     retrieve_sellable_items,
@@ -43,6 +50,7 @@ from app.ai.agents.tools import (
 )
 from app.services.localization_service import evaluate_localized_reply
 from app.services.phase32_utils import is_short_confirmation
+from app.services.shopping_context_service import CUSTOMER_CHAT_CHANNEL, ShoppingContext, shopping_business_view
 
 
 # How long an unanswered proposal stays answerable, and how many unrelated messages it
@@ -244,6 +252,8 @@ async def _run_basket_step(basket, message_text, matched_items, pending_confirma
     shown is what was actually saved.
     """
     lines = await basket.lines()
+    is_customer_cart = isinstance(basket, CartBasket)
+    observed_version = basket.observed_version if is_customer_cart else None
     pending = pending_confirmation if isinstance(pending_confirmation, dict) else {}
     # A stored confirmation is read back from the database and can be older than this
     # code, or malformed. Nothing about rebuilding it may raise: a bad row must cost the
@@ -296,6 +306,13 @@ async def _run_basket_step(basket, message_text, matched_items, pending_confirma
 
     if proposed:
         if answer == YES:
+            if is_customer_cart and ("cartVersion" not in pending or pending["cartVersion"] != observed_version):
+                return (
+                    await basket.summary(),
+                    BasketPlan(intent=NONE, note="Your cart changed. Tell me what you would like to do again.").public_dict(),
+                    ExecutionResult().public_dict(),
+                    {},
+                )
             scope_changed = _cart_scope(lines) != list(pending.get("cartScope") or [])
             targets_moved = _targets_have_moved(proposed, lines)
             if (scope_changed or targets_moved) and any(
@@ -338,6 +355,8 @@ async def _run_basket_step(basket, message_text, matched_items, pending_confirma
                 stored = _store_proposal(
                     str(pending.get("intent") or NONE), refreshed, lines, inherit=pending
                 )
+                if is_customer_cart:
+                    stored["cartVersion"] = observed_version
                 if _as_int(stored.get("reasksLeft"), 0) <= 0:
                     # Out of re-asks. Asking "reply yes or no" and then refusing the
                     # answer is worse than saying so now. The cause can be permanent -
@@ -375,9 +394,25 @@ async def _run_basket_step(basket, message_text, matched_items, pending_confirma
             # regardless, which is what actually stops a stale proposal from landing.
             allowed_ids = {action.itemId for action in proposed if action.itemId}
             allowed_ids.update(line.itemId for line in lines)
-            result = await execute_basket_actions(
-                basket, plan, tenant_id=basket.tenantId, allowed_item_ids=allowed_ids
-            )
+            try:
+                if is_customer_cart:
+                    async with basket.action_batch(observed_version):
+                        result = await execute_basket_actions(
+                            basket, plan, tenant_id=basket.tenantId, allowed_item_ids=allowed_ids
+                        )
+                else:
+                    result = await execute_basket_actions(
+                        basket, plan, tenant_id=basket.tenantId, allowed_item_ids=allowed_ids
+                    )
+            except HTTPException as exc:
+                if not is_customer_cart or exc.status_code != 409:
+                    raise
+                return (
+                    await basket.summary(),
+                    BasketPlan(intent=NONE, note="Your cart changed. Tell me what you would like to do again.").public_dict(),
+                    ExecutionResult().public_dict(),
+                    {},
+                )
             if outcome is not None:
                 # Recorded HERE, not after this function returns. `basket.summary()` on
                 # the next line reads the database and can fail, and a caller that thinks
@@ -411,7 +446,8 @@ async def _run_basket_step(basket, message_text, matched_items, pending_confirma
             # `awaiting_confirmation` is what makes the reply builder say the prompt.
             ExecutionResult(blocked="awaiting_confirmation").public_dict(),
             # A new proposal replaces any older one outright.
-            _store_proposal(plan.intent, plan.actions, lines),
+            {**_store_proposal(plan.intent, plan.actions, lines),
+             **({"cartVersion": observed_version} if is_customer_cart else {})},
         )
 
     # Nothing proposed: a clarification, a note, or a read of the cart. None of these
@@ -423,7 +459,7 @@ async def _run_basket_step(basket, message_text, matched_items, pending_confirma
     return await basket.summary(), plan.public_dict(), result.public_dict(), {}
 
 
-def _basket_reply(state) -> str:
+def _basket_reply(state, *, checkout_on_cart=False) -> str:
     """A deterministic sentence about what just happened to the basket.
 
     Basket work is answered without calling a model: the facts are already known, the
@@ -465,7 +501,9 @@ def _basket_reply(state) -> str:
             parts.append(f"Your cart: {summary_line}. Total {currency} {basket.get('subtotal', 0):,.2f}.")
 
     if intent == "checkout":
-        if readiness.get("canCheckout"):
+        if checkout_on_cart and not basket.get("isEmpty", True):
+            parts.append("Open Cart & Checkout to enter your details and place the order.")
+        elif readiness.get("canCheckout"):
             parts.append("Everything is ready. Confirm below to place the order and complete payment.")
         elif readiness.get("missing"):
             parts.append("Before I can place it: " + " ".join(readiness["missing"]))
@@ -474,7 +512,7 @@ def _basket_reply(state) -> str:
 
 
 async def run_customer_agent(
-    tenant: dict[str, Any],
+    tenant: dict[str, Any] | None,
     user_message: str,
     recent_messages: list[dict[str, Any]] | None = None,
     *,
@@ -483,6 +521,7 @@ async def run_customer_agent(
     pending_confirmation: dict[str, Any] | None = None,
     outcome: dict[str, Any] | None = None,
     conversation: dict[str, Any] | None = None,
+    shopping_context: ShoppingContext | None = None,
 ) -> dict[str, Any]:
     """Run the phase-23 agent tool layer.
 
@@ -493,6 +532,18 @@ async def run_customer_agent(
     public website chat, and WhatsApp integrations.
     """
 
+    if shopping_context is not None:
+        shopping_context.require("business_catalog")
+        if (channel != CUSTOMER_CHAT_CHANNEL or not tenant or shopping_context.tenant["_id"] != tenant["_id"]
+                or not conversation or conversation["_id"] != shopping_context.conversation_id
+                or conversation.get("customerUserId") != shopping_context.customer_id):
+            raise HTTPException(status_code=403, detail="The chat context does not authorize this operation.")
+        if basket is not None:
+            shopping_context.require("basket")
+            if basket.tenantId != tenant["_id"] or basket.identity.customerUserId != str(shopping_context.customer_id):
+                raise HTTPException(status_code=403, detail="The shopping basket does not belong to this conversation.")
+
+    checkout_on_cart = shopping_context is not None
     recent_messages = recent_messages or []
     effective_message = user_message
     if is_short_confirmation(user_message):
@@ -500,7 +551,7 @@ async def run_customer_agent(
         if previous_customer_messages:
             effective_message = f"{previous_customer_messages[-1]} {user_message}"
 
-    state = AgentRunState(tenant=tenant, userMessage=user_message, recentMessages=recent_messages, channel=channel)
+    state = AgentRunState(tenant=tenant, userMessage=user_message, recentMessages=recent_messages, channel=channel, shoppingContext=shopping_context)
 
     state.tenant = await hydrate_tenant_category(state.tenant)
     state.add_event(
@@ -528,7 +579,70 @@ async def run_customer_agent(
     )
 
     state.items = await retrieve_sellable_items(state.tenant)
+    if shopping_context and shopping_context.focused_item:
+        focused = shopping_context.focused_item
+        if all(item["_id"] != focused["_id"] for item in state.items):
+            state.items.append(focused)
     state.matchedItems = rank_matching_items(effective_message, state.items)
+    reference = None
+    if shopping_context and state.safety.get("allowed", True) and not state.safety.get("needsCarefulReply"):
+        # Rehydrate saved references even when the bounded catalog browse window does
+        # not contain them. Only active public items in this tenant are eligible.
+        from app.services.customer_portal_common_service import MARKETPLACE_ITEM_QUERY
+        from app.db.mongodb import get_database
+        from bson import ObjectId
+        known_ids = {str(item["_id"]) for item in state.items}
+        missing = [ObjectId(i) for i in {*shopping_context.recent_item_ids, *shopping_context.comparison_item_ids}
+                   if i not in known_ids and ObjectId.is_valid(i)]
+        if missing:
+            state.items.extend(await get_database().items.find({**MARKETPLACE_ITEM_QUERY,
+                "tenantId": state.tenant["_id"], "_id": {"$in": missing}}).to_list(length=13))
+        # The standard browse window is bounded. If it is full, query MongoDB for
+        # name/description/tag terms or budget constraints so products past #150 are never missed.
+        terms = reference_search_terms(user_message)
+        if len(state.items) >= 150:
+            budget = extract_budget_constraint(user_message)
+            extra_filter: dict[str, Any] = {
+                **MARKETPLACE_ITEM_QUERY,
+                "tenantId": state.tenant["_id"],
+                "_id": {"$nin": [item["_id"] for item in state.items]},
+            }
+            or_clauses: list[dict[str, Any]] = []
+            if terms:
+                rx = r"\b(?:" + "|".join(re.escape(term) for term in terms) + r")\w*\b"
+                or_clauses.extend([
+                    {"name": {"$regex": rx, "$options": "i"}},
+                    {"description": {"$regex": rx, "$options": "i"}},
+                    {"tags": {"$regex": rx, "$options": "i"}},
+                ])
+            price_cond: dict[str, float] = {}
+            if budget.get("maxPrice") is not None:
+                price_cond["$lt" if budget.get("maxPriceExclusive") else "$lte"] = float(budget["maxPrice"])
+            if budget.get("minPrice") is not None:
+                price_cond["$gt" if budget.get("minPriceExclusive") else "$gte"] = float(budget["minPrice"])
+            if price_cond:
+                extra_filter["$or"] = [{"price": price_cond}, {"variants": {"$elemMatch": {"isActive": {"$ne": False}, "price": price_cond}}}]
+            if or_clauses:
+                if "$or" in extra_filter:
+                    extra_filter["$and"] = [{"$or": extra_filter.pop("$or")}, {"$or": or_clauses}]
+                else:
+                    extra_filter["$or"] = or_clauses
+            if terms or price_cond:
+                extra = await get_database().items.find(extra_filter).to_list(length=150)
+                if extra:
+                    state.items.extend(extra)
+                    state.matchedItems = rank_matching_items(effective_message, state.items)
+        reference = resolve_shopping_references(user_message, shopping_context, state.items, state.matchedItems,
+            language=state.languageMode, is_confirmation=is_short_confirmation(user_message))
+        if (is_short_confirmation(user_message) and shopping_context.comparison_item_ids
+                and not shopping_context.focused_item and not (pending_confirmation or {}).get("actions")):
+            reference = ReferenceResolution([], reply="Which of the compared products would you like? Please select or name one before ordering.")
+        state.matchedItems = reference.items
+        state.add_event(agent="catalog_agent", tool="shopping_reference_resolver",
+            summary="Resolved customer product context against the live tenant catalog.",
+            output_data={"focusId": reference.focus_id, "comparisonIds": reference.comparison_ids,
+                         "readOnly": bool(reference.reply), "offerMarketplace": reference.offer_marketplace})
+    reference_reply = reference.reply if reference else None
     if channel == "whatsapp" and not state.matchedItems:
         from app.services.whatsapp_ordering_service import resolve_product_reference
 
@@ -553,7 +667,16 @@ async def run_customer_agent(
         },
     )
 
-    state.knowledgeDocs = await retrieve_tenant_knowledge(state.tenant, effective_message, state.intentProfile)
+    if shopping_context:
+        shopping_context.require("business_knowledge")
+        knowledge_query = effective_message
+        if reference and reference.update_context and reference.items:
+            knowledge_query += " | Product context: " + "; ".join(str(item.get("name", "")) for item in reference.items[:5])
+        state.knowledgeDocs = await retrieve_tenant_knowledge(state.tenant, knowledge_query, state.intentProfile, customer_visible=True)
+    else:
+        state.knowledgeDocs = await retrieve_tenant_knowledge(
+            state.tenant, effective_message, state.intentProfile, customer_visible=channel not in OWNER_CHANNELS,
+        )
     if channel not in OWNER_CHANNELS:
         # Product snapshots age as orders change stock. Use the live catalog instead.
         state.knowledgeDocs = [doc for doc in state.knowledgeDocs if doc.get("sourceType") != "item"]
@@ -574,7 +697,7 @@ async def run_customer_agent(
     # inherit the items of the turn before it.
     state.draftOrder = (
         build_draft_order(state.tenant, effective_message, state.matchedItems, state.intentProfile)
-        if state.safety.get("allowed", True)
+        if not checkout_on_cart and state.safety.get("allowed", True) and not reference_reply
         else {}
     )
     if state.channel not in OWNER_CHANNELS:
@@ -630,7 +753,14 @@ async def run_customer_agent(
         # burgers" then "ok" added two more, and "cancel everything" then "yes" became
         # "cancel everything yes", which matched a negative hint and read as a refusal.
         # The basket tracks its own confirmation through `pending_confirmation`.
-        if channel == "whatsapp" and ((conversation or {}).get("whatsappCheckout") or {}).get("status") == "creating":
+        if reference_reply:
+            # Clarifications, comparisons and scope offers are read-only. Drop an
+            # outstanding action explicitly; do not treat a comparison as consent.
+            state.basket = await basket.summary()
+            state.basketPlan = BasketPlan(intent=NONE).public_dict()
+            state.basketActions = ExecutionResult().public_dict()
+            state.pendingConfirmation = {}
+        elif channel == "whatsapp" and ((conversation or {}).get("whatsappCheckout") or {}).get("status") == "creating":
             state.basket = await basket.summary()
             state.basketPlan = BasketPlan(intent=NONE).public_dict()
             state.basketActions = ExecutionResult(blocked="checkout_processing").public_dict()
@@ -639,51 +769,51 @@ async def run_customer_agent(
             state.basket, state.basketPlan, state.basketActions, state.pendingConfirmation = await _run_basket_step(
                 basket, user_message, state.matchedItems, pending_confirmation, outcome
             )
-        allowed_fulfillment = (
-            ((state.tenant.get("settings") or {}).get("categoryHints") or {}).get("fulfillment") or {}
-        ).get("allowedTypes") or ["none", "pickup", "delivery"]
+        if not checkout_on_cart:
+            from app.services.category_config_service import tenant_fulfillment_rules
+            allowed_fulfillment = tenant_fulfillment_rules(state.tenant).get("allowedTypes") or ["none"]
 
-        # AI-07, the same shape of fix as the basket guard above. Free text was harvested
-        # for checkout details on every single turn, so a complaint about a late delivery
-        # or a question about whether the shop takes cash silently became the customer's
-        # fulfilment and payment choice - after which readiness reported the order ready
-        # to place. The word tests inside the extractor stay, but they are no longer the
-        # only thing standing between a passing remark and a stored choice: a detail is
-        # recorded only for a field the agent asked about on the previous turn.
-        awaiting_details = set((pending_confirmation or {}).get("awaitingDetails") or [])
-        # Fields that already hold an answer. Kept separate from the ones being asked
-        # about, because an empty "asked about" set means two opposite things - nothing
-        # asked yet, and everything answered - and letting a first answer through the
-        # revision door reopened AI-07 on the first message of every conversation.
-        stored_draft = await basket.get_checkout_draft()
-        revisable_details = {
-            field
-            for field in ("fulfillmentType", "paymentMethod")
-            if str((stored_draft or {}).get(field) or "").strip()
-        }
-        detected = extract_checkout_details(
-            user_message,
-            allowed_fields=awaiting_details,
-            revisable_fields=revisable_details,
-        )
-        if detected:
-            state.checkoutDraft = await basket.set_checkout_draft(detected)
-        else:
-            state.checkoutDraft = await basket.get_checkout_draft()
+            # AI-07, the same shape of fix as the basket guard above. Free text was harvested
+            # for checkout details on every single turn, so a complaint about a late delivery
+            # or a question about whether the shop takes cash silently became the customer's
+            # fulfilment and payment choice - after which readiness reported the order ready
+            # to place. The word tests inside the extractor stay, but they are no longer the
+            # only thing standing between a passing remark and a stored choice: a detail is
+            # recorded only for a field the agent asked about on the previous turn.
+            awaiting_details = set((pending_confirmation or {}).get("awaitingDetails") or [])
+            # Fields that already hold an answer. Kept separate from the ones being asked
+            # about, because an empty "asked about" set means two opposite things - nothing
+            # asked yet, and everything answered - and letting a first answer through the
+            # revision door reopened AI-07 on the first message of every conversation.
+            stored_draft = await basket.get_checkout_draft()
+            revisable_details = {
+                field
+                for field in ("fulfillmentType", "paymentMethod")
+                if str((stored_draft or {}).get(field) or "").strip()
+            }
+            detected = extract_checkout_details(
+                user_message,
+                allowed_fields=awaiting_details,
+                revisable_fields=revisable_details,
+            )
+            if detected and not reference_reply:
+                state.checkoutDraft = await basket.set_checkout_draft(detected)
+            else:
+                state.checkoutDraft = await basket.get_checkout_draft()
 
-        state.checkoutReadiness = checkout_readiness(
-            state.basket,
-            state.checkoutDraft,
-            has_account=bool(basket.identity.customerUserId),
-            allowed_fulfillment_types=allowed_fulfillment,
-        )
-        # What the customer is about to be asked for is what may be harvested next turn.
-        # Readiness is the one place that decides what is still outstanding, so the gate
-        # cannot drift away from the question the customer actually sees.
-        state.pendingConfirmation = {
-            **(state.pendingConfirmation or {}),
-            "awaitingDetails": state.checkoutReadiness.get("missingFields", []),
-        }
+            state.checkoutReadiness = checkout_readiness(
+                state.basket,
+                state.checkoutDraft,
+                has_account=bool(basket.identity.customerUserId),
+                allowed_fulfillment_types=allowed_fulfillment,
+            )
+            # What the customer is about to be asked for is what may be harvested next turn.
+            # Readiness is the one place that decides what is still outstanding, so the gate
+            # cannot drift away from the question the customer actually sees.
+            state.pendingConfirmation = {
+                **(state.pendingConfirmation or {}),
+                "awaitingDetails": list(awaiting_details) if reference_reply else state.checkoutReadiness.get("missingFields", []),
+            }
         state.add_event(
             agent="basket_agent",
             tool="basket_action_tool",
@@ -696,15 +826,16 @@ async def run_customer_agent(
                 "lineCount": state.basket.get("lineCount", 0),
             },
         )
-        state.add_event(
-            agent="checkout_agent",
-            tool="checkout_readiness_tool",
-            summary="Checked what is still needed before this basket can be ordered.",
-            output_data={
-                "canCheckout": state.checkoutReadiness.get("canCheckout", False),
-                "missing": state.checkoutReadiness.get("missing", []),
-            },
-        )
+        if not checkout_on_cart:
+            state.add_event(
+                agent="checkout_agent",
+                tool="checkout_readiness_tool",
+                summary="Checked what is still needed before this basket can be ordered.",
+                output_data={
+                    "canCheckout": state.checkoutReadiness.get("canCheckout", False),
+                    "missing": state.checkoutReadiness.get("missing", []),
+                },
+            )
 
     whatsapp_checkout_reply = None
     if channel == "whatsapp" and basket is not None and state.safety.get("allowed", True):
@@ -748,16 +879,25 @@ async def run_customer_agent(
         output_data=notification_summary,
     )
 
-    basket_reply = _basket_reply(state)
-    if whatsapp_checkout_reply is not None:
+    basket_reply = _basket_reply(state, checkout_on_cart=checkout_on_cart)
+    if reference_reply:
+        state.replyText, state.responseSource = reference_reply, "shopping_context"
+        if (pending_confirmation or {}).get("actions"):
+            state.replyText += "\n\nYour earlier cart proposal was cancelled; your cart has not changed."
+    elif whatsapp_checkout_reply is not None:
         state.replyText, state.responseSource = whatsapp_checkout_reply, "whatsapp_checkout"
     elif basket_reply and state.safety.get("allowed", True):
         # The basket did something, so say exactly that. Handing this to a model would
         # risk it describing a change that did not happen.
         state.replyText, state.responseSource = basket_reply, "basket_agent"
     else:
+        response_tenant = state.tenant
+        if shopping_context:
+            response_tenant = shopping_business_view(state.tenant)
+            category = state.tenant.get("categoryConfig") or {}
+            response_tenant["categoryConfig"] = {key: category[key] for key in ("name", "fulfillmentRules") if key in category}
         state.replyText, state.responseSource = await generate_agent_response(
-            state.tenant,
+            response_tenant,
             user_message,
             state.recentMessages,
             state.languageMode,
@@ -777,7 +917,7 @@ async def run_customer_agent(
             from app.services.whatsapp_ordering_service import ground_model_reply
 
             state.replyText = ground_model_reply(state.replyText, state.basket)
-    state.replyText = clean_customer_reply(state.replyText, state.channel, preserve_complete=state.responseSource in {"basket_agent", "whatsapp_checkout"})
+    state.replyText = clean_customer_reply(state.replyText, state.channel, preserve_complete=state.responseSource in {"basket_agent", "whatsapp_checkout", "shopping_context"})
     catalog_items = select_catalog_for_prompt(state.matchedItems, state.items, state.intentProfile)
     state.add_event(
         agent="response_agent",
@@ -813,8 +953,29 @@ async def run_customer_agent(
         matched_items=state.matchedItems,
     )
 
+    # Presentation metadata is selected by the authorized server-side catalog, not
+    # extracted from generated text. Suppress cards on safety/transaction turns.
+    presentation = None
+    comparison = bool(reference and reference.comparison_ids and len(reference.items) >= 2 and reference.reply)
+    if (shopping_context and state.safety.get("allowed", True)
+            and not state.safety.get("needsCarefulReply") and not basket_reply
+            and (comparison or state.intentProfile.get("intent") != "place_order") and not is_short_confirmation(user_message)):
+        browse = bool(BROWSE.search(normalize_message_text(user_message)))
+        rows = state.matchedItems or (catalog_items if browse and not reference_reply else [])
+        # A request for services/products should not attach the opposite offering type.
+        if browse and not comparison and not reference_reply:
+            normalized = normalize_message_text(user_message)
+            if "services" in normalized and "products" not in normalized:
+                rows = [i for i in state.items if i.get("itemType") == "service"]
+            elif re.search(r"\b(?:products|menu)\b", normalized) and "services" not in normalized:
+                rows = [i for i in state.items if i.get("itemType") != "service"]
+        show_business = state.intentProfile.get("intent") in {"ask_contact", "ask_hours"} or bool(re.search(r"\b(?:about (?:this|your) business|business information|business details)\b", normalize_message_text(user_message)))
+        presentation = {"itemIds": [str(i["_id"]) for i in rows[:8] if i.get("_id")],
+                        "comparison": comparison, "showBusiness": show_business}
+
     return {
         "reply": state.replyText,
+        **({"shoppingPresentation": presentation} if presentation else {}),
         "draftOrder": state.draftOrder,
         "basket": state.basket,
         "basketPlan": state.basketPlan,
@@ -826,6 +987,9 @@ async def run_customer_agent(
         "toolCalls": [event.to_dict() for event in state.toolEvents],
         "meta": state.meta,
         "matches": [_safe_item_summary(item) for item in state.matchedItems[:5]],
+        **({"shoppingReference": {"focusId": reference.focus_id, "comparisonIds": reference.comparison_ids,
+                                  "updateContext": reference.update_context, "offerMarketplace": reference.offer_marketplace}}
+           if reference is not None else {}),
         **({"catalogReference": {"at": datetime.now(timezone.utc), "itemIds": [str(item["_id"]) for item in state.matchedItems[:8]]}}
            if channel == "whatsapp" and state.matchedItems else {}),
     }

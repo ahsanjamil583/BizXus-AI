@@ -1,3 +1,4 @@
+import { invalidateBusinessSetup } from "./businessSetupApi.js";
 import { apiClient } from "./apiClient.js";
 
 export async function getModules() {
@@ -27,11 +28,13 @@ export async function getTenantModules(tenantId) {
 
 export async function enableTenantModule(tenantId, moduleCode) {
   const response = await apiClient.post(`/tenants/${tenantId}/modules/${moduleCode}/enable`);
+  await invalidateBusinessSetup(tenantId);
   return response.data.data;
 }
 
 export async function disableTenantModule(tenantId, moduleCode) {
   const response = await apiClient.post(`/tenants/${tenantId}/modules/${moduleCode}/disable`);
+  await invalidateBusinessSetup(tenantId);
   return response.data.data;
 }
 

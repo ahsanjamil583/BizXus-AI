@@ -153,7 +153,7 @@ MAX_LINE_QUANTITY = 99
 ORDER_CLAIM_WINDOW_SECONDS = 90
 
 
-async def claim_order_submission(db, tenant_id, fingerprint_parts: list[str]) -> None:
+async def claim_order_submission(db, tenant_id, fingerprint_parts: list[str], *, session=None) -> None:
     """Refuse a second identical order submission inside a short window.
 
     Paths that carry their items in the request body have no cart to claim, so a double
@@ -177,7 +177,7 @@ async def claim_order_submission(db, tenant_id, fingerprint_parts: list[str]) ->
                 "tenantId": tenant_id,
                 "createdAt": now,
                 "expiresAt": now + timedelta(seconds=ORDER_CLAIM_WINDOW_SECONDS),
-            }
+            }, **({"session": session} if session is not None else {})
         )
     except DuplicateKeyError as exc:
         raise HTTPException(
@@ -185,6 +185,8 @@ async def claim_order_submission(db, tenant_id, fingerprint_parts: list[str]) ->
             detail="That order has already been submitted. Check your orders before sending it again.",
         ) from exc
     except Exception:
+        if session is not None:
+            raise
         logger.warning("Order submission claim unavailable; proceeding without duplicate protection.")
 
 
@@ -232,7 +234,7 @@ def build_transaction_line(item: dict[str, Any], requested: Any) -> tuple[dict[s
     return line, availability
 
 
-async def resolve_requested_order_items(tenant: dict[str, Any], requested_items: list[Any], db: Any | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]], float]:
+async def resolve_requested_order_items(tenant: dict[str, Any], requested_items: list[Any], db: Any | None = None, *, session=None) -> tuple[list[dict[str, Any]], list[dict[str, Any]], float]:
     if not requested_items:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Add at least one item.")
 
@@ -250,7 +252,7 @@ async def resolve_requested_order_items(tenant: dict[str, Any], requested_items:
                 "tenantId": tenant["_id"],
                 "status": "active",
                 "$or": [{"isSellable": True}, {"isBookable": True}],
-            }
+            }, **({"session": session} if session is not None else {})
         )
     }
 

@@ -1,6 +1,6 @@
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 ALLOWED_FIELD_TYPES = {"text", "number", "date", "boolean", "select", "multi_select", "file", "reference"}
 ALLOWED_MODULE_CODES = {"customers", "items", "transactions"}
@@ -19,6 +19,7 @@ class CustomFieldCreateRequest(BaseModel):
     validation: dict = Field(default_factory=dict)
     showInTable: bool = True
     showInForm: bool = True
+    isPublic: bool = False
     order: int = 1
     isActive: bool = True
 
@@ -31,9 +32,10 @@ class CustomFieldCreateRequest(BaseModel):
 
     @field_validator("entityType")
     @classmethod
-    def validate_entity_type(cls, value):
-        if value not in ALLOWED_ENTITY_TYPES:
-            raise ValueError("entityType must be customer, item, or transaction.")
+    def validate_entity_type(cls, value, info: ValidationInfo):
+        module = info.data.get("moduleCode")
+        if value not in ALLOWED_ENTITY_TYPES or (module and value != module.removesuffix("s")):
+            raise ValueError("entityType must match the selected module.")
         return value
 
     @field_validator("type")
@@ -59,6 +61,7 @@ class CustomFieldUpdateRequest(BaseModel):
     validation: dict | None = None
     showInTable: bool | None = None
     showInForm: bool | None = None
+    isPublic: bool | None = None
     order: int | None = None
     isActive: bool | None = None
 

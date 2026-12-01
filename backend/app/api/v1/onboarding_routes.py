@@ -2,8 +2,8 @@ from fastapi import APIRouter, Depends
 
 from app.core.responses import success_response
 from app.core.security import get_current_business_user
-from app.schemas.onboarding_schema import LaunchFinalizeRequest, LaunchProfileRequest
-from app.services.onboarding_service import apply_launch_profile, finalize_launch, get_launch_status, request_package_upgrade
+from app.schemas.onboarding_schema import LaunchFinalizeRequest
+from app.services.onboarding_service import finalize_launch, get_launch_status
 
 router = APIRouter(tags=["onboarding"])
 
@@ -12,26 +12,6 @@ router = APIRouter(tags=["onboarding"])
 async def launch_status(tenantId: str, current_user: dict = Depends(get_current_business_user)):
     data = await get_launch_status(tenantId, current_user)
     return success_response("Launch status fetched successfully.", data)
-
-
-@router.post("/tenants/{tenantId}/launch/apply-profile")
-async def launch_apply_profile(
-    tenantId: str,
-    payload: LaunchProfileRequest,
-    current_user: dict = Depends(get_current_business_user),
-):
-    data = await apply_launch_profile(tenantId, payload, current_user)
-    return success_response("Launch profile applied successfully.", data)
-
-
-@router.post("/tenants/{tenantId}/launch/request-upgrade")
-async def launch_request_upgrade(
-    tenantId: str,
-    payload: LaunchProfileRequest,
-    current_user: dict = Depends(get_current_business_user),
-):
-    data = await request_package_upgrade(tenantId, payload, current_user)
-    return success_response("Package upgrade requested successfully.", data)
 
 
 @router.post("/tenants/{tenantId}/launch/finalize")

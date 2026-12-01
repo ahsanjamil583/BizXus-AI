@@ -1,5 +1,7 @@
 import logging
-from datetime import datetime, timezone
+from contextlib import asynccontextmanager
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 import re
 
 from bson import ObjectId
@@ -9,21 +11,33 @@ from app.core.item_views import customer_item_view
 from app.core.public_views import public_business_view, customer_order_view
 from app.core.object_ids import parse_object_id, serialize_document
 from app.db.mongodb import get_database
+from app.db.atomic_checkout import atomic_checkout
 from app.services.ai_chat_service import clear_customer_conversation_draft
-from app.services.custom_field_service import _list_custom_fields_for_tenant_oid
 from app.services.category_config_service import validate_tenant_fulfillment
 from app.services.business_notification_service import create_business_notification
-from app.services.custom_field_service import validate_custom_values_for_tenant_oid
+from app.services.custom_field_service import (
+    list_customer_transaction_fields,
+    list_public_item_fields,
+    validate_custom_values_for_tenant_oid,
+)
 from app.services.customer_notification_service import create_customer_notification
+from app.services.customer_cart_store import (
+    active_cart_scope, add_line, cart_changed, cart_snapshot_query, cart_version, consume_cart, mutate_cart_items, write_cart_items,
+)
 from app.services.customer_service import ensure_customer_record_for_tenant, sync_customer_stats_for_transaction
 from app.services.inventory_service import reserve_transaction_stock
-from app.services.customer_portal_common_service import get_customer_profile_and_user, get_marketplace_tenant_or_404
+from app.services.customer_portal_common_service import (
+    MARKETPLACE_ITEM_QUERY, MARKETPLACE_TENANT_QUERY, get_customer_profile_and_user, get_marketplace_item_or_404, get_marketplace_tenant_or_404,
+)
 from app.services.localization_service import normalize_optional_pk_phone_or_blank
 from app.services.order_message_service import notify_order_placed
 from app.services.order_validation_service import normalize_fulfillment, normalize_notes
 from app.services.payment_service import get_customer_payment_options_for_tenant, normalize_customer_payment_preference
 from app.services.payment_service import list_customer_payment_records_for_transaction, summarize_payment_records_for_transaction
 from app.services.smart_order_service import claim_order_submission, MAX_LINE_QUANTITY, resolve_requested_order_items
+from app.services.shopping_context_service import (
+    unlocked_shopping_conversation, shopping_conversation_lock, save_shopping_context,
+)
 from app.services.transaction_number_service import generate_transaction_number
 from app.services.transaction_workflow_service import (
     get_initial_payment_status,
@@ -48,12 +62,7 @@ async def list_marketplace_businesses(search: str = "", city: str = "", category
     db = get_database()
     page = max(page, 1)
     limit = min(max(limit, 1), 100)
-    query = {
-        "status": "active",
-        "websiteStatus": "published",
-        "settings.publicVisibility": True,
-        "enabledModuleCodes": "customer_portal",
-    }
+    query = dict(MARKETPLACE_TENANT_QUERY)
     if city:
         query["address.city"] = {"$regex": re.escape(city[:200]), "$options": "i"}
     if category_id:
@@ -88,14 +97,6 @@ async def list_marketplace_businesses(search: str = "", city: str = "", category
 # Customers should be able to shop by product without picking a business first.
 # The per-business endpoints stay as they are; this aggregates over exactly the
 # same "published and publicly visible" tenant set.
-
-MARKETPLACE_TENANT_QUERY = {
-    "status": "active",
-    "websiteStatus": "published",
-    "settings.publicVisibility": True,
-    "enabledModuleCodes": "customer_portal",
-}
-
 
 def _storefront_summary(tenant: dict) -> dict:
     """The small, safe slice of a business shown on a product card."""
@@ -149,11 +150,7 @@ async def list_marketplace_catalog(
         }
 
     tenant_ids = list(tenant_map.keys())
-    base_query: dict = {
-        "tenantId": {"$in": tenant_ids},
-        "status": "active",
-        "$or": [{"isSellable": True}, {"isBookable": True}],
-    }
+    base_query: dict = {**MARKETPLACE_ITEM_QUERY, "tenantId": {"$in": tenant_ids}}
 
     query = dict(base_query)
     if item_type:
@@ -262,11 +259,7 @@ async def list_marketplace_items(slug: str, search: str = "", item_type: str | N
     tenant = await _get_marketplace_tenant_or_404(slug)
     page = max(page, 1)
     limit = min(max(limit, 1), 100)
-    query = {
-        "tenantId": tenant["_id"],
-        "status": "active",
-        "$or": [{"isSellable": True}, {"isBookable": True}],
-    }
+    query = {**MARKETPLACE_ITEM_QUERY, "tenantId": tenant["_id"]}
     if item_type:
         query["itemType"] = item_type
     if search:
@@ -283,9 +276,10 @@ async def list_marketplace_items(slug: str, search: str = "", item_type: str | N
         ]
 
     total = await db.items.count_documents(query)
+    fields = await list_public_item_fields(tenant["_id"])
     cursor = db.items.find(query).sort("createdAt", -1).skip((page - 1) * limit).limit(limit)
     return {
-        "items": [customer_item_view(item) async for item in cursor],
+        "items": [customer_item_view(item, fields) async for item in cursor],
         "pagination": {
             "page": page,
             "limit": limit,
@@ -296,36 +290,59 @@ async def list_marketplace_items(slug: str, search: str = "", item_type: str | N
 
 
 async def get_marketplace_item(slug: str, item_id: str) -> dict:
-    db = get_database()
     tenant = await _get_marketplace_tenant_or_404(slug)
-    item_oid = parse_object_id(item_id, "itemId")
-    item = await db.items.find_one(
-        {
-            "_id": item_oid,
-            "tenantId": tenant["_id"],
-            "status": "active",
-            "$or": [{"isSellable": True}, {"isBookable": True}],
-        }
-    )
-    if not item:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Marketplace item not found.")
-    return customer_item_view(item)
+    item = await get_marketplace_item_or_404(tenant["_id"], item_id)
+    tenant_id = tenant["_id"]
+    allowed_fields = {
+        "id", "tenantId", "name", "description", "itemType", "categoryId", "sku", "unit", "price",
+        "compareAtPrice", "currency", "status", "isSellable", "isBookable", "isStockTracked",
+        "images", "stock", "variants", "serviceDetails", "customFieldDetails", "tags",
+    }
+    view = {key: value for key, value in customer_item_view(item, await list_public_item_fields(tenant_id)).items()
+            if key in allowed_fields}
+    db = get_database()
+    if ObjectId.is_valid(item.get("categoryId")):
+        category = await db.item_categories.find_one(
+            {"_id": ObjectId(item["categoryId"]), "tenantId": tenant_id, "isActive": {"$ne": False}},
+            {"name": 1},
+        )
+        if category:
+            view["categoryName"] = category.get("name", "")
+
+    view["images"] = [
+        {"url": image["url"]} for image in (view.get("images") or [])
+        if isinstance(image, dict) and isinstance(image.get("url"), str) and image["url"]
+    ]
+    variant_keys = {"name", "sku", "price", "compareAtPrice", "optionValues", "isDefault", "isActive", "stockStatus"}
+    view["variants"] = [
+        {key: value for key, value in variant.items() if key in variant_keys}
+        for variant in view["variants"]
+    ]
+    service_keys = {"durationMinutes", "bufferMinutes", "deliveryMode"}
+    if "serviceDetails" in view:
+        view["serviceDetails"] = {key: value for key, value in (view["serviceDetails"] or {}).items() if key in service_keys}
+
+    # Display only component names that are independently visible in this shop.
+    # The stored bundle rows can also carry internal notes and historical names.
+    components = [row for row in (item.get("bundleComponents") or []) if isinstance(row, dict)]
+    component_ids = {ObjectId(row["itemId"]) for row in components if ObjectId.is_valid(row.get("itemId"))}
+    component_names = {
+        str(row["_id"]): row["name"]
+        async for row in db.items.find(
+            {**MARKETPLACE_ITEM_QUERY, "tenantId": tenant_id, "_id": {"$in": list(component_ids)}},
+            {"name": 1},
+        ) if row.get("name")
+    } if component_ids else {}
+    view["bundleComponents"] = [
+        {"itemId": str(row["itemId"]), "itemName": component_names[str(row["itemId"])],
+         "quantity": row.get("quantity"), "isOptional": bool(row.get("isOptional"))}
+        for row in components if str(row.get("itemId")) in component_names
+    ]
+    return view
 
 
 async def _resolve_item_for_customer(tenant_oid: ObjectId, item_id: str) -> dict:
-    db = get_database()
-    item_oid = parse_object_id(item_id, "itemId")
-    item = await db.items.find_one(
-        {
-            "_id": item_oid,
-            "tenantId": tenant_oid,
-            "status": "active",
-            "$or": [{"isSellable": True}, {"isBookable": True}],
-        }
-    )
-    if not item:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Marketplace item not found.")
-    return item
+    return await get_marketplace_item_or_404(tenant_oid, item_id)
 
 
 # Cart line helpers live in app.core.cart_lines so the agent's basket can use them
@@ -342,25 +359,26 @@ from app.core.cart_lines import (  # noqa: F401
 async def get_customer_cart(current_user: dict) -> list[dict]:
     db = get_database()
     _, user_id = await _get_customer_profile_and_user(current_user)
-    cursor = db.carts.find({"customerUserId": ObjectId(user_id), "status": "active"}).sort("updatedAt", -1)
+    cursor = db.carts.find({"customerUserId": ObjectId(user_id), "status": "active", "items.0": {"$exists": True}}).sort("updatedAt", -1)
     carts = []
     async for cart in cursor:
         tenant = await db.tenants.find_one({"_id": cart["tenantId"]})
         item_ids = [item["itemId"] for item in cart.get("items", [])]
         item_map = {
             item["_id"]: item
-            async for item in db.items.find({"_id": {"$in": item_ids}})
+            async for item in db.items.find({"_id": {"$in": item_ids}, "tenantId": cart["tenantId"]})
         } if item_ids else {}
         serialized = serialize_document(cart)
+        serialized["cartVersion"] = cart_version(cart)
         serialized["tenant"] = public_business_view(tenant) if tenant else None
-        transaction_custom_fields = await _list_custom_fields_for_tenant_oid(cart["tenantId"], "transactions", "transaction")
+        transaction_custom_fields = await list_customer_transaction_fields(cart["tenantId"])
         from app.services.category_config_service import tenant_fulfillment_rules
         fulfillment_rules = tenant_fulfillment_rules(tenant or {})
         payment_options = await get_customer_payment_options_for_tenant(cart["tenantId"])
         serialized["checkoutConfig"] = {
             "allowedFulfillmentTypes": fulfillment_rules.get("allowedTypes", ["none"]),
             "defaultFulfillmentType": fulfillment_rules.get("defaultType", "none"),
-            "transactionCustomFields": [field for field in transaction_custom_fields if field.get("isActive")],
+            "transactionCustomFields": transaction_custom_fields,
             "paymentOptions": payment_options,
         }
         items_detailed = []
@@ -471,7 +489,7 @@ async def remove_customer_favorite(item_id: str, tenant_id: str, current_user: d
     return await list_customer_favorites(current_user)
 
 
-async def add_cart_item(payload, current_user: dict) -> list[dict]:
+async def add_cart_item(payload, current_user: dict, *, chat_quote: dict | None = None) -> list[dict]:
     db = get_database()
     profile, user_id = await _get_customer_profile_and_user(current_user)
     tenant_oid = parse_object_id(payload.tenantId, "tenantId")
@@ -500,95 +518,92 @@ async def add_cart_item(payload, current_user: dict) -> list[dict]:
         source_tag="customer_portal",
     )
     item = await _resolve_item_for_customer(tenant_oid, payload.itemId)
-    now = datetime.now(timezone.utc)
     line = build_cart_line(item, payload)
-    cart = await db.carts.find_one({"customerUserId": ObjectId(user_id), "tenantId": tenant_oid, "status": "active"})
-    if not cart:
-        cart = {
-            "customerUserId": ObjectId(user_id),
-            "tenantId": tenant_oid,
-            "items": [line],
-            "status": "active",
-            "createdAt": now,
-            "updatedAt": now,
-        }
-        await db.carts.insert_one(cart)
-    else:
-        # Two different variants of one item are two lines. Merging on itemId alone put
-        # "Blue / Large" and "Red / Small" into the same row and lost one of them.
-        existing = next(
-            (cart_item for cart_item in cart["items"] if cart_line_key(cart_item) == cart_line_key(line)),
-            None,
-        )
-        if existing:
-            existing["quantity"] = min(int(existing.get("quantity", 0)) + payload.quantity, MAX_LINE_QUANTITY)
-            existing.setdefault("lineId", line["lineId"])
-            await db.carts.update_one(
-                {"_id": cart["_id"]},
-                {"$set": {"items": cart["items"], "updatedAt": now}},
-            )
-        else:
-            await db.carts.update_one(
-                {"_id": cart["_id"]},
-                {"$push": {"items": line}, "$set": {"updatedAt": now}},
-            )
+
+    def add(lines):
+        if chat_quote is not None:
+            from app.services.smart_order_service import active_variants, build_transaction_line
+
+            if not item.get("isSellable") or bool(active_variants(item)) != (payload.selectedVariantIndex is not None):
+                raise cart_changed()
+            if any(line.get(key) != chat_quote.get(key) for key in ("selectedVariantName", "selectedOptions", "variantSku")):
+                raise cart_changed()
+            prior = next((row for row in lines if cart_line_key(row) == cart_line_key(line)), None)
+            combined = int((prior or {}).get("quantity", 0)) + payload.quantity
+            resolved, _ = build_transaction_line(item, {**line, "quantity": combined})
+            if resolved["unitPrice"] != chat_quote["expectedUnitPrice"]:
+                raise cart_changed()
+        add_line(lines, line)
+
+    await mutate_cart_items(db, active_cart_scope(ObjectId(user_id), tenant_oid), add)
     return await get_customer_cart(current_user)
 
 
-async def update_cart_item(line_reference: str, payload, current_user: dict) -> list[dict]:
-    """Change the quantity of one cart line.
+@asynccontextmanager
+async def _chat_cart_edit_guard(cart: dict, user_id: str):
+    """Panel edits are explicit customer actions, never confirmations of AI proposals.
 
-    ``line_reference`` is a lineId. Carts created before lines had ids are still
-    addressable by itemId, which is why the match is not strict.
+    Keep the tenant's conversation lease during the cart edit, invalidate outstanding
+    proposals and draft orders before changing the basket, and preserve chat history.
+    Both the ordinary cart page and the chat panel use this guard.
     """
+    db = get_database()
+    conversation = await db.conversations.find_one({
+        "tenantId": cart["tenantId"], "customerUserId": ObjectId(user_id),
+        "channel": "customer_portal", "status": "open",
+    })
+    if not conversation:
+        yield cart
+        return
+    async with shopping_conversation_lock(conversation) as locked:
+        current = await db.carts.find_one({"_id": cart["_id"], "customerUserId": ObjectId(user_id), "status": "active"})
+        if not current:
+            raise HTTPException(status_code=409, detail="The cart changed. Refresh it before editing.")
+        if locked.get("pendingOrderDraft") or locked.get("chatCheckoutReview") or (locked.get("pendingBasketConfirmation") or {}).get("actions"):
+            context = locked.get("shoppingContext") or {"mode": "business"}
+            await save_shopping_context(locked, context)
+        yield current
+
+
+async def update_cart_item(line_reference: str, payload, current_user: dict, *, chat_edit: bool = False) -> list[dict]:
+    """Change the quantity of one cart line; legacy itemId references still work."""
     db = get_database()
     _, user_id = await _get_customer_profile_and_user(current_user)
     carts = await db.carts.find({"customerUserId": ObjectId(user_id), "status": "active"}).to_list(length=None)
-    matched = False
     for cart in carts:
-        target = find_cart_line(cart, line_reference)
-        if not target:
+        if not find_cart_line(cart, line_reference):
             continue
-        target["quantity"] = max(1, min(int(payload.quantity), MAX_LINE_QUANTITY))
-        matched = True
-        await db.carts.update_one(
-            {"_id": cart["_id"]},
-            {"$set": {"items": cart["items"], "updatedAt": datetime.now(timezone.utc)}},
-        )
-        break
-    if not matched:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cart item not found.")
-    return await get_customer_cart(current_user)
+        async with _chat_cart_edit_guard(cart, user_id) as current:
+            lines = deepcopy(current["items"])
+            target = find_cart_line({"items": lines}, line_reference)
+            if not target:
+                raise cart_changed()
+            quantity = max(1, min(int(payload.quantity), MAX_LINE_QUANTITY))
+            if target.get("quantity") != quantity:
+                target["quantity"] = quantity
+                if not await write_cart_items(db, active_cart_scope(ObjectId(user_id), current["tenantId"]), current, lines):
+                    raise cart_changed()
+        return await get_customer_cart(current_user)
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cart item not found.")
 
 
-async def remove_cart_item(line_reference: str, current_user: dict) -> list[dict]:
-    """Remove one cart line.
-
-    Previously this pulled every line sharing an itemId, so removing one variant took
-    the others with it.
-    """
+async def remove_cart_item(line_reference: str, current_user: dict, *, chat_edit: bool = False) -> list[dict]:
+    """Remove only the selected line, including when variants share an itemId."""
     db = get_database()
     _, user_id = await _get_customer_profile_and_user(current_user)
     carts = await db.carts.find({"customerUserId": ObjectId(user_id), "status": "active"}).to_list(length=None)
-    matched = False
     for cart in carts:
-        target = find_cart_line(cart, line_reference)
-        if not target:
+        if not find_cart_line(cart, line_reference):
             continue
-        remaining = [line for line in cart.get("items", []) if line is not target]
-        matched = True
-        await db.carts.update_one(
-            {"_id": cart["_id"]},
-            {"$set": {"items": remaining, "updatedAt": datetime.now(timezone.utc)}},
-        )
-        break
-    if not matched:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cart item not found.")
-    await db.carts.update_many(
-        {"customerUserId": ObjectId(user_id), "status": "active", "items": []},
-        {"$set": {"status": "abandoned", "updatedAt": datetime.now(timezone.utc)}},
-    )
-    return await get_customer_cart(current_user)
+        async with _chat_cart_edit_guard(cart, user_id) as current:
+            target = find_cart_line(current, line_reference)
+            if not target:
+                raise cart_changed()
+            remaining = [line for line in current.get("items", []) if line is not target]
+            if not await write_cart_items(db, active_cart_scope(ObjectId(user_id), current["tenantId"]), current, remaining):
+                raise cart_changed()
+        return await get_customer_cart(current_user)
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cart item not found.")
 
 
 async def _build_transaction_from_items(
@@ -606,23 +621,38 @@ async def _build_transaction_from_items(
     _transaction_id=None,
     _whatsapp_conversation_id=None,
     _expected_subtotal=None,
+    _expected_commercial_lines=None,
+    _chat_checkout=False,
+    _checkout_marker=None,
+    _draft_conversation_id=None,
+    _session=None,
 ) -> dict:
     db = get_database()
+    db_options = {"session": _session} if _session is not None else {}
     normalized_fulfillment = normalize_fulfillment(fulfillment)
     validate_tenant_fulfillment(tenant, normalized_fulfillment)
     normalized_notes = normalize_notes(notes)
-    normalized_custom_fields = await validate_custom_values_for_tenant_oid(tenant["_id"], "transactions", "transaction", custom_fields or {})
+    normalized_custom_fields = await validate_custom_values_for_tenant_oid(tenant["_id"], "transactions", "transaction", custom_fields or {}, form_only=True)
     if not normalized_custom_fields["valid"]:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=normalized_custom_fields["errors"])
-    resolved_items, order_items, subtotal = await resolve_requested_order_items(tenant, items, db)
+    resolved_items, order_items, subtotal = await resolve_requested_order_items(tenant, items, db, **db_options)
     if _expected_subtotal is not None and subtotal != _expected_subtotal:
         raise HTTPException(409, "Prices changed. Review the updated cart before confirming.")
+
+    if _expected_commercial_lines is not None:
+        from app.services.chat_checkout_service import commercial_lines, conflict
+        if commercial_lines(order_items) != _expected_commercial_lines:
+            raise conflict()
 
     now = datetime.now(timezone.utc)
     transaction_type = infer_transaction_type(normalize_transaction_type(requested_transaction_type), resolved_items)
     customer_phone = normalize_optional_pk_phone_or_blank(profile.get("phone") or current_user.get("phone", ""))
     payment_options = await get_customer_payment_options_for_tenant(tenant["_id"])
     payment_preference = normalize_customer_payment_preference(payment_method, payment_options)
+    available_methods = [m.get("code") for m in (payment_options.get("methods") or [])]
+    if _chat_checkout or payment_preference["method"] == "stripe_test":
+        from app.services.stripe_checkout_service import validate_chat_payment
+        validate_chat_payment(payment_preference["method"], transaction_type, order_items, subtotal, available_methods=available_methods)
     transaction = {
         "tenantId": tenant["_id"],
         "branchId": None,
@@ -630,7 +660,7 @@ async def _build_transaction_from_items(
         "customerUserId": current_user["_id"],
         "customerProfileId": profile["_id"],
         "transactionType": transaction_type,
-        "transactionNumber": await generate_transaction_number(tenant["_id"], transaction_type),
+        "transactionNumber": await generate_transaction_number(tenant["_id"], transaction_type, **db_options),
         "source": source,
         "status": get_initial_transaction_status(transaction_type),
         "items": order_items,
@@ -677,30 +707,43 @@ async def _build_transaction_from_items(
         "createdAt": now,
         "updatedAt": now,
     }
+    if _chat_checkout:
+        transaction["chatCheckout"] = True
+    if payment_preference["method"] == "stripe_test" and transaction_type == "order":
+        from app.core.config import settings as app_settings
+        transaction["reservationExpiresAt"] = now + timedelta(minutes=app_settings.stripe_unpaid_reservation_minutes)
+        transaction["reservationPolicy"] = "stripe_unpaid_timeout"
     if _transaction_id is not None:
         transaction["_id"] = _transaction_id
     if _whatsapp_conversation_id is not None:
         transaction["whatsappConversationId"] = _whatsapp_conversation_id
         transaction["channel"] = "whatsapp"
-    transaction["_id"] = (await db.transactions.insert_one(transaction)).inserted_id
+    if _checkout_marker is not None:
+        transaction["cartCheckout"] = _checkout_marker
+    if _draft_conversation_id is not None:
+        transaction["draftCheckoutConversationId"] = _draft_conversation_id
+    transaction["_id"] = (await db.transactions.insert_one(transaction, **db_options)).inserted_id
+    if _session is not None:
+        return await reserve_transaction_stock(transaction, current_user.get("_id"), session=_session)
     try:
         transaction = await reserve_transaction_stock(transaction, current_user.get("_id"))
     except Exception:
         await db.transactions.delete_one({"_id": transaction["_id"]})
         raise
-    # Everything past this point is a side effect. The order exists and its stock is
-    # reserved, so a failure here must not propagate: the caller restores the cart to
-    # "active" on any exception, which would hand the customer a live cart for an order
-    # that had already been placed, and a retry would then place it twice.
+    await after_customer_checkout(tenant, transaction, current_user)
+    return transaction
+
+
+async def after_customer_checkout(tenant, transaction, current_user):
+    """External effects run after the database commit and only for a newly placed order."""
     try:
         transaction["customerId"] = await sync_customer_stats_for_transaction(tenant, transaction)
     except Exception:
         logger.exception("Customer stats sync failed for %s.", transaction.get("transactionNumber"))
     try:
-        await _announce_new_transaction(tenant, transaction, transaction_type, source, current_user)
+        await _announce_new_transaction(tenant, transaction, transaction["transactionType"], transaction["source"], current_user)
     except Exception:
         logger.exception("Order notifications failed for %s.", transaction.get("transactionNumber"))
-    return transaction
 
 
 async def _announce_new_transaction(tenant: dict, transaction: dict, transaction_type: str, source: str, current_user: dict) -> None:
@@ -750,74 +793,105 @@ async def create_customer_transaction(payload, current_user: dict) -> dict:
     if not tenant:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Marketplace business not found.")
 
-    # Claim the cart before building anything. Reading it, creating the order and only
-    # then flipping the status left a window in which a double-click or a client retry
-    # created two orders and reserved the stock twice.
-    # The claim uses the final status rather than a new intermediate one, so no other
-    # query has to learn about a state it has never seen. On any failure below the cart
-    # is handed straight back to the customer.
-    cart = await db.carts.find_one_and_update(
-        {"customerUserId": ObjectId(user_id), "tenantId": tenant_oid, "status": "active"},
-        {"$set": {"status": "checked_out", "updatedAt": datetime.now(timezone.utc)}},
-    )
-    if not cart or not cart.get("items"):
-        if cart:
-            await db.carts.update_one({"_id": cart["_id"]}, {"$set": {"status": "active"}})
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Cart is empty.")
+    scope = active_cart_scope(ObjectId(user_id), tenant_oid)
+    requested_version = getattr(payload, "cartVersion", None)
+    explicit_version = bool(requested_version)
+    if not explicit_version:
+        current = await db.carts.find_one(scope)
+        if not current or not current.get("items"):
+            raise HTTPException(422, "Cart is empty.")
+        requested_version = cart_version(current)
+    requested_cart_id = ObjectId(requested_version.split(":")[0])
 
-    try:
+    async def place(session):
+        if explicit_version:
+            previous = await db.transactions.find_one({
+                "customerUserId": current_user["_id"], "tenantId": tenant_oid,
+                "cartCheckout.cartId": requested_cart_id, "cartCheckout.version": requested_version,
+                "cartCheckout.channel": "cart",
+            }, session=session)
+            if previous:
+                return previous, False
+        cart = await db.carts.find_one(scope, session=session)
+        if cart_version(cart) != requested_version:
+            raise cart_changed()
+        if not cart or not cart.get("items"):
+            raise HTTPException(422, "Cart is empty.")
+        order_id = ObjectId()
+        await consume_cart(db, cart, order_id, session=session)
         transaction = await _build_transaction_from_items(
-            tenant,
-            [
-                {
-                    "itemId": str(item["itemId"]),
-                    "lineId": item.get("lineId", ""),
-                    "quantity": item["quantity"],
-                    "selectedVariantIndex": item.get("selectedVariantIndex"),
-                    "selectedVariantName": item.get("selectedVariantName", ""),
-                    "selectedOptions": item.get("selectedOptions") or {},
-                    "variantSku": item.get("variantSku", ""),
-                }
-                for item in cart["items"]
-            ],
-            payload.fulfillment,
-            payload.notes,
-            payload.customFields,
-            current_user,
-            profile,
-            "customer_portal",
-            getattr(payload, "transactionType", None),
-            getattr(payload, "paymentMethod", None),
+            tenant, cart["items"], payload.fulfillment, payload.notes, payload.customFields,
+            current_user, profile, "customer_portal", getattr(payload, "transactionType", None), getattr(payload, "paymentMethod", None),
+            _transaction_id=order_id, _session=session,
+            _checkout_marker={"cartId": cart["_id"], "version": cart_version(cart), "channel": "cart"},
         )
-    except Exception:
-        # The order was not created, so the customer gets their cart back rather than
-        # losing it to a failed attempt.
-        await db.carts.update_one({"_id": cart["_id"]}, {"$set": {"status": "active", "updatedAt": datetime.now(timezone.utc)}})
-        raise
+        return transaction, True
+
+    transaction, created = await atomic_checkout(db, place)
+    if created:
+        await after_customer_checkout(tenant, transaction, current_user)
     return customer_order_view(transaction)
 
 
-async def _claim_conversation_draft(slug: str, conversation_id, current_user: dict) -> None:
+async def _claim_conversation_draft(slug: str, conversation_id, current_user: dict, *, revision=None, items=(), attempt_id=None, version=None, session=None) -> None:
     """Take the pending draft off the conversation before acting on it.
 
     Whoever clears it is the one allowed to place the order. A second request finds it
     already gone and is refused, which is what stops a double submit from creating two
     orders and reserving the stock twice.
     """
-    if not conversation_id:
-        return
+    if not conversation_id and revision is not None:
+        raise HTTPException(status_code=422, detail="A conversation is required with a chat context revision.")
     db = get_database()
-    tenant = await db.tenants.find_one({"slug": slug}, {"_id": 1})
+    options = {"session": session} if session is not None else {}
+    tenant = await db.tenants.find_one({"slug": slug}, {"_id": 1}, **options)
     if not tenant:
         return
+    if not conversation_id:
+        # Preserve old direct submissions only when no context-aware conversation exists.
+        active = await db.conversations.find_one({"tenantId": tenant["_id"], "customerUserId": current_user["_id"],
+            "channel": "customer_portal", "status": "open", "shoppingContext.revision": {"$gt": 0}}, {"_id": 1}, **options)
+        if active:
+            raise HTTPException(status_code=409, detail="Refresh the chat and confirm the current order draft.")
+        return
+    query = {
+        "_id": parse_object_id(str(conversation_id), "conversationId"),
+        "tenantId": tenant["_id"],
+        "customerUserId": current_user["_id"],
+        "channel": "customer_portal",
+        "status": "open",
+        "pendingOrderDraft": {"$nin": [None, {}]},
+        **unlocked_shopping_conversation(datetime.now(timezone.utc)),
+    }
+    if revision is None:
+        # Revisionless clients may only claim genuinely unswitched legacy drafts.
+        query["$and"] = [{"$or": [{"shoppingContext.revision": 0}, {"shoppingContext.revision": {"$exists": False}}]}]
+    if revision is not None or attempt_id is not None:
+        if revision in (None, 0):
+            query["$and"] = [{"$or": [{"shoppingContext.revision": 0}, {"shoppingContext.revision": {"$exists": False}}]}]
+        else:
+            query["shoppingContext.revision"] = revision
+        conversation = await db.conversations.find_one(query, {"pendingOrderDraft": 1, "shoppingContext.focusedItemId": 1}, **options)
+        draft = (conversation or {}).get("pendingOrderDraft") or {}
+        if (attempt_id and draft.get("attemptId") != attempt_id) or draft.get("cartVersion") != version:
+            raise cart_changed()
+        focused_id = ((conversation or {}).get("shoppingContext") or {}).get("focusedItemId")
+        if focused_id:
+            await get_marketplace_item_or_404(tenant["_id"], focused_id)
+        def line_identity(line):
+            return (str(line.get("itemId")), line.get("selectedVariantIndex"), line.get("selectedVariantName") or "",
+                    line.get("variantSku") or "", line.get("selectedOptions") or {})
+
+        expected = draft.get("items") or []
+        if not expected or [line_identity(line) for line in items] != [line_identity(line) for line in expected]:
+            raise HTTPException(status_code=409, detail="The chat order draft changed. Review the current draft before confirming.")
+        query["pendingOrderDraft"] = draft
+    if revision is None and attempt_id is None:
+        query["pendingOrderDraft.cartVersion"] = version
     claimed = await db.conversations.find_one_and_update(
-        {
-            "_id": parse_object_id(str(conversation_id), "conversationId"),
-            "tenantId": tenant["_id"],
-            "customerUserId": current_user["_id"],
-            "pendingOrderDraft": {"$nin": [None, {}]},
-        },
+        query,
         {"$set": {"pendingOrderDraft": {}, "updatedAt": datetime.now(timezone.utc)}},
+        **options,
     )
     if not claimed:
         raise HTTPException(
@@ -830,33 +904,60 @@ async def confirm_customer_draft_order(slug: str, payload, current_user: dict) -
     db = get_database()
     profile, _ = await _get_customer_profile_and_user(current_user)
     tenant = await _get_marketplace_tenant_or_404(slug)
-    # Unlike checkout there is no cart to claim here, so a double-click or a client retry
-    # created two orders and reserved the stock twice. The conversation's draft is the
-    # thing being confirmed, so claiming that is the equivalent guard.
-    await _claim_conversation_draft(slug, getattr(payload, "conversationId", None), current_user)
-    # conversationId is optional, and the claim above returns early without it, so the
-    # submission is claimed as well. Otherwise omitting one field defeated the guard.
-    await claim_order_submission(
-        db,
-        tenant["_id"],
-        [
-            str(current_user["_id"]),
-            *(f"{getattr(entry, 'itemId', '')}x{getattr(entry, 'quantity', 1)}" for entry in (payload.items or [])),
-        ],
-    )
-    transaction = await _build_transaction_from_items(
-        tenant,
-        payload.items,
-        payload.fulfillment,
-        payload.notes,
-        payload.customFields,
-        current_user,
-        profile,
-        "customer_portal",
-        getattr(payload, "transactionType", None),
-        getattr(payload, "paymentMethod", None),
-    )
-    await clear_customer_conversation_draft(slug, payload.conversationId, current_user, transaction)
+    conversation_id = getattr(payload, "conversationId", None)
+    revision = getattr(payload, "contextRevision", None)
+    attempt_id = getattr(payload, "draftAttemptId", None)
+    if attempt_id and not conversation_id:
+        raise HTTPException(422, "A conversation is required with a draft attempt.")
+    order_id = ObjectId(attempt_id) if attempt_id else ObjectId()
+    scope = active_cart_scope(current_user["_id"], tenant["_id"])
+
+    async def place(session):
+        if attempt_id:
+            previous = await db.transactions.find_one({
+                "_id": order_id, "tenantId": tenant["_id"], "customerUserId": current_user["_id"],
+                "draftCheckoutConversationId": ObjectId(conversation_id),
+            }, session=session)
+            if previous:
+                return previous, False
+        cart = await db.carts.find_one(scope, session=session)
+        if cart and cart.get("items"):
+            raise HTTPException(409, "Review the current cart instead of submitting a separate draft.")
+        # Fence the absence/emptiness of a cart. A competing first addition either
+        # wins the unique insert or sees this committed empty cart and retries.
+        if cart:
+            updated = await db.carts.update_one(cart_snapshot_query(cart),
+                {"$set": {"itemsRevision": ObjectId()}}, session=session)
+            if not updated.matched_count:
+                raise cart_changed()
+        else:
+            now = datetime.now(timezone.utc)
+            await db.carts.insert_one({**scope, "items": [], "itemsRevision": ObjectId(),
+                                      "createdAt": now, "updatedAt": now}, session=session)
+        await _claim_conversation_draft(slug, conversation_id, current_user, revision=revision,
+            items=payload.items, attempt_id=attempt_id, version=cart_version(cart), session=session)
+        if not conversation_id:
+            # Truly legacy clients have no draft identifier. Preserve the existing
+            # duplicate submission window, but commit its claim with the order.
+            await claim_order_submission(db, tenant["_id"], [
+                str(current_user["_id"]),
+                *(f"{entry.get('itemId', '')}x{entry.get('quantity', 1)}" for entry in payload.items),
+            ], session=session)
+        order = await _build_transaction_from_items(
+            tenant, payload.items, payload.fulfillment, payload.notes, payload.customFields,
+            current_user, profile, "customer_portal", getattr(payload, "transactionType", None),
+            getattr(payload, "paymentMethod", None), _chat_checkout=True, _transaction_id=order_id,
+            _session=session, _draft_conversation_id=ObjectId(conversation_id) if conversation_id else None,
+        )
+        return order, True
+
+    transaction, created = await atomic_checkout(db, place)
+    if created:
+        await after_customer_checkout(tenant, transaction, current_user)
+        try:
+            await clear_customer_conversation_draft(slug, conversation_id, current_user, transaction)
+        except Exception:
+            logger.exception("Chat draft cleanup failed after order %s was placed.", transaction.get("transactionNumber"))
     return customer_order_view(transaction)
 
 
@@ -925,50 +1026,22 @@ async def reorder_customer_transaction(order_id: str, current_user: dict) -> dic
     )
     if not tenant:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Marketplace business not found.")
-    now = datetime.now(timezone.utc)
-    cart = await db.carts.find_one({"customerUserId": ObjectId(user_id), "tenantId": tenant["_id"], "status": "active"})
-    if not cart:
-        cart = {
-            "customerUserId": ObjectId(user_id),
-            "tenantId": tenant["_id"],
-            "items": [],
-            "status": "active",
-            "createdAt": now,
-            "updatedAt": now,
-        }
-        cart["_id"] = (await db.carts.insert_one(cart)).inserted_id
-
-    # Lines are keyed by item AND variant, exactly as add_cart_item does. Keying by
-    # itemId alone collapsed two variants of one item into a single row and dropped one,
-    # and the rebuilt line carried no variant at all, so checkout silently fell back to
-    # the default variant.
-    lines = list(cart.get("items", []))
-    lines_added = 0
+    additions = []
     for ordered in transaction.get("items", []):
-        item_oid = ordered["itemId"]
-        live_item = await db.items.find_one(
-            {
-                "_id": item_oid,
-                "tenantId": tenant["_id"],
-                "status": "active",
-                "$or": [{"isSellable": True}, {"isBookable": True}],
-            }
-        )
-        if not live_item:
-            continue
-        quantity = min(max(int(ordered.get("quantity", 1) or 1), 1), MAX_LINE_QUANTITY)
-        line = build_cart_line(live_item, _ReorderLineRequest(ordered, quantity))
-        existing = next((line_item for line_item in lines if cart_line_key(line_item) == cart_line_key(line)), None)
-        if existing:
-            existing["quantity"] = min(int(existing.get("quantity", 0)) + quantity, MAX_LINE_QUANTITY)
-            existing.setdefault("lineId", line["lineId"])
-        else:
-            lines.append(line)
-        lines_added += 1
-    await db.carts.update_one(
-        {"_id": cart["_id"]},
-        {"$set": {"items": lines, "updatedAt": now}},
-    )
+        live_item = await db.items.find_one({
+            "_id": ordered["itemId"], "tenantId": tenant["_id"], "status": "active",
+            "$or": [{"isSellable": True}, {"isBookable": True}],
+        })
+        if live_item:
+            quantity = min(max(int(ordered.get("quantity", 1) or 1), 1), MAX_LINE_QUANTITY)
+            additions.append(build_cart_line(live_item, _ReorderLineRequest(ordered, quantity)))
+
+    def add_order_lines(lines):
+        for line in additions:
+            add_line(lines, line)
+
+    await mutate_cart_items(db, active_cart_scope(ObjectId(user_id), tenant["_id"]), add_order_lines)
+    lines_added = len(additions)
     await create_customer_notification(
         current_user["_id"],
         tenant["_id"],

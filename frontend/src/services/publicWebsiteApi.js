@@ -53,3 +53,7 @@ export function resolveUploadUrl(url) {
   const apiBase = import.meta.env.VITE_API_BASE_URL || "/api/v1";
   return `${apiBase.replace("/api/v1", "")}${url}`;
 }
+
+export async function cancelPublicChatPayment(slug, id, payload) {
+  return (await apiClient.post(`/public/businesses/${encodeURIComponent(slug)}/transactions/${encodeURIComponent(id)}/chat-payment/cancel`, payload)).data.data;
+}

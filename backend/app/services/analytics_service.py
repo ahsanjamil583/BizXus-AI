@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.core.module_guard import ensure_tenant_module_enabled
 from app.core.object_ids import parse_object_id, serialize_document
@@ -6,6 +7,7 @@ from app.core.permissions import get_owned_tenant_or_403
 from app.db.mongodb import get_database
 from app.services.category_config_service import build_category_analytics_insights
 from app.services.localization_service import get_language_mode, localize_business_summary
+from app.services.smart_order_service import get_line_availability
 from app.services.transaction_workflow_service import ORDER_TRANSACTION_TYPES
 
 
@@ -16,8 +18,21 @@ async def get_analytics_summary(tenant_id: str, user: dict) -> dict:
     await ensure_tenant_module_enabled(tenant_oid, "analytics")
 
     now = datetime.now(timezone.utc)
-    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    trend_start = (today_start - timedelta(days=6))
+    settings = tenant.get("settings") or {}
+    try:
+        zone = ZoneInfo(settings.get("timezone") or "Asia/Karachi")
+    except (ZoneInfoNotFoundError, ValueError, TypeError):
+        zone = ZoneInfo("Asia/Karachi")
+    today_start = now.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0)
+    tomorrow_start = today_start + timedelta(days=1)
+    trend_start = today_start - timedelta(days=6)
+    currency = (settings.get("currency") or "PKR").upper()
+    order_currency = {"$toUpper": {"$ifNull": [
+        "$pricing.currency", "$currency", {"$arrayElemAt": ["$items.currency", 0]}, currency,
+    ]}}
+    active_order = {"tenantId": tenant_oid, "transactionType": {"$in": list(ORDER_TRANSACTION_TYPES)},
+                    "status": {"$nin": ["cancelled", "rejected"]}}
+    revenue_filter = {**active_order, "$expr": {"$eq": [order_currency, currency]}}
 
     total_customers = await db.customers.count_documents({"tenantId": tenant_oid})
     total_items = await db.items.count_documents({"tenantId": tenant_oid, "status": {"$ne": "archived"}})
@@ -30,7 +45,7 @@ async def get_analytics_summary(tenant_id: str, user: dict) -> dict:
         {
             "tenantId": tenant_oid,
             "transactionType": "order",
-            "createdAt": {"$gte": today_start},
+            "createdAt": {"$gte": today_start, "$lt": tomorrow_start},
         }
     )
     marketplace_order_count = await db.transactions.count_documents(
@@ -41,52 +56,29 @@ async def get_analytics_summary(tenant_id: str, user: dict) -> dict:
         }
     )
 
-    revenue_pipeline = [
-        {
-            "$match": {
-                "tenantId": tenant_oid,
-                "transactionType": {"$in": list(ORDER_TRANSACTION_TYPES)},
-                "status": {"$ne": "cancelled"},
-            }
-        },
-        {
-            "$group": {
-                "_id": None,
-                "grossRevenue": {"$sum": "$pricing.total"},
-                "averageOrderValue": {"$avg": "$pricing.total"},
-            }
-        },
-    ]
-    revenue_rows = await db.transactions.aggregate(revenue_pipeline).to_list(length=1)
-    revenue = revenue_rows[0] if revenue_rows else {"grossRevenue": 0, "averageOrderValue": 0}
+    revenue_rows = await db.transactions.aggregate([
+        {"$match": active_order},
+        {"$group": {"_id": order_currency, "grossRevenue": {"$sum": "$pricing.total"},
+                    "averageOrderValue": {"$avg": "$pricing.total"}, "orders": {"$sum": 1}}},
+    ]).to_list(length=None)
+    revenue = next((row for row in revenue_rows if row["_id"] == currency), {})
+    other_currency_orders = sum(row["orders"] for row in revenue_rows if row["_id"] != currency)
 
-    low_stock_cursor = (
-        db.items.find(
-            {
-                "tenantId": tenant_oid,
-                "status": "active",
-                "isStockTracked": True,
-                "$expr": {"$lte": ["$stock.quantity", "$stock.lowStockThreshold"]},
-            }
-        )
-        .sort("stock.quantity", 1)
-        .limit(5)
-    )
-    low_stock_items = [serialize_document(item) async for item in low_stock_cursor]
-
-    recent_transactions_cursor = (
-        db.transactions.find({"tenantId": tenant_oid})
-        .sort("createdAt", -1)
-        .limit(5)
-    )
-    recent_transactions = [serialize_document(order) async for order in recent_transactions_cursor]
+    low_stock_items, low_stock_count = await _load_low_stock(db, tenant_oid)
+    recent_transactions = []
+    async for order in db.transactions.find({"tenantId": tenant_oid}).sort([("createdAt", -1), ("_id", -1)]).limit(10):
+        view = serialize_document(order)
+        view["createdAt"] = _utc_iso(order.get("createdAt"))
+        view["currency"] = ((order.get("pricing") or {}).get("currency") or order.get("currency")
+                            or ((order.get("items") or [{}])[0]).get("currency") or currency).upper()
+        recent_transactions.append(view)
     trend_rows = await db.transactions.aggregate(
         [
-            {"$match": {"tenantId": tenant_oid, "createdAt": {"$gte": trend_start}}},
+            {"$match": {"tenantId": tenant_oid, "createdAt": {"$gte": trend_start, "$lt": tomorrow_start}}},
             {
                 "$group": {
                     "_id": {
-                        "date": {"$dateToString": {"format": "%Y-%m-%d", "date": "$createdAt"}},
+                        "date": {"$dateToString": {"format": "%Y-%m-%d", "date": "$createdAt", "timezone": zone.key}},
                         "transactionType": "$transactionType",
                     },
                     "count": {"$sum": 1},
@@ -96,7 +88,8 @@ async def get_analytics_summary(tenant_id: str, user: dict) -> dict:
                                 {
                                     "$and": [
                                         {"$eq": ["$transactionType", "order"]},
-                                        {"$ne": ["$status", "cancelled"]},
+                                        {"$not": [{"$in": [{"$ifNull": ["$status", ""]}, ["cancelled", "rejected"]]}]},
+                                        {"$eq": [order_currency, currency]},
                                     ]
                                 },
                                 "$pricing.total",
@@ -131,51 +124,57 @@ async def get_analytics_summary(tenant_id: str, user: dict) -> dict:
 
     top_item_rows = await db.transactions.aggregate(
         [
-            {
-                "$match": {
-                    "tenantId": tenant_oid,
-                    "transactionType": {"$in": list(ORDER_TRANSACTION_TYPES)},
-                    "status": {"$ne": "cancelled"},
-                    "items": {"$exists": True, "$ne": []},
-                }
-            },
+            {"$match": {**revenue_filter, "items.0": {"$exists": True}}},
             {"$unwind": "$items"},
-            {
-                "$group": {
-                    "_id": "$items.itemId",
-                    "name": {"$first": "$items.name"},
-                    "quantity": {"$sum": "$items.quantity"},
-                    "revenue": {"$sum": "$items.subtotal"},
-                    "orders": {"$sum": 1},
-                    "lastOrderedAt": {"$max": "$createdAt"},
-                }
-            },
+            {"$set": {"itemKey": {"$switch": {
+                "branches": [
+                    {"case": {"$ne": [{"$ifNull": ["$items.itemId", None]}, None]}, "then": {"catalogId": "$items.itemId"}},
+                    {"case": {"$ne": [{"$ifNull": ["$items.sku", ""]}, ""]}, "then": {"sku": {"$toLower": "$items.sku"}}},
+                ],
+                "default": {"name": {"$toLower": {"$ifNull": ["$items.name", ""]}}},
+            }}}},
+            {"$match": {"itemKey.name": {"$ne": ""}}},
+            {"$sort": {"createdAt": -1, "_id": -1}},
+            {"$group": {
+                "_id": {"item": "$itemKey", "order": "$_id"},
+                "name": {"$first": "$items.name"},
+                "quantity": {"$sum": "$items.quantity"},
+                "revenue": {"$sum": "$items.subtotal"},
+                "lastOrderedAt": {"$first": "$createdAt"},
+            }},
+            {"$sort": {"lastOrderedAt": -1, "_id.order": -1}},
+            {"$group": {
+                "_id": "$_id.item", "name": {"$first": "$name"},
+                "quantity": {"$sum": "$quantity"}, "revenue": {"$sum": "$revenue"},
+                "orders": {"$sum": 1}, "lastOrderedAt": {"$first": "$lastOrderedAt"},
+            }},
             {"$sort": {"revenue": -1, "quantity": -1}},
             {"$limit": 8},
         ]
     ).to_list(length=8)
     item_type_map = {}
     if top_item_rows:
-        item_ids = [row["_id"] for row in top_item_rows if row.get("_id")]
+        item_ids = [row["_id"]["catalogId"] for row in top_item_rows if "catalogId" in row["_id"]]
         item_type_map = {
             item["_id"]: item
-            async for item in db.items.find({"_id": {"$in": item_ids}}, {"itemType": 1, "name": 1})
+            async for item in db.items.find({"tenantId": tenant_oid, "_id": {"$in": item_ids}}, {"itemType": 1, "name": 1})
         }
     top_items = [
         {
-            "itemId": str(row.get("_id")) if row.get("_id") else None,
-            "name": row.get("name") or item_type_map.get(row.get("_id"), {}).get("name") or "Unknown item",
-            "itemType": item_type_map.get(row.get("_id"), {}).get("itemType", "product"),
-            "quantity": int(row.get("quantity", 0) or 0),
+            "itemId": str(row["_id"]["catalogId"]) if "catalogId" in row["_id"] else None,
+            "sku": row["_id"].get("sku"),
+            "name": row.get("name") or item_type_map.get(row["_id"].get("catalogId"), {}).get("name") or "Unknown item",
+            "itemType": item_type_map.get(row["_id"].get("catalogId"), {}).get("itemType", "product"),
+            "quantity": float(row.get("quantity", 0) or 0),
             "orders": int(row.get("orders", 0) or 0),
             "revenue": round(float(row.get("revenue", 0) or 0), 2),
-            "lastOrderedAt": row.get("lastOrderedAt").isoformat() if row.get("lastOrderedAt") else None,
+            "lastOrderedAt": _utc_iso(row.get("lastOrderedAt")),
         }
         for row in top_item_rows
     ]
 
     approved_quotes = await db.transactions.count_documents({"tenantId": tenant_oid, "transactionType": "quote_request", "status": "approved"})
-    confirmed_bookings = await db.transactions.count_documents({"tenantId": tenant_oid, "transactionType": "booking_request", "status": "confirmed"})
+    confirmed_bookings = await db.transactions.count_documents({"tenantId": tenant_oid, "transactionType": "booking_request", "status": {"$in": ["confirmed", "completed"]}})
     responded_inquiries = await db.transactions.count_documents({"tenantId": tenant_oid, "transactionType": "inquiry", "status": {"$in": ["responded", "closed"]}})
     conversion = {
         "marketplaceShare": _safe_percentage(marketplace_order_count, total_orders),
@@ -186,7 +185,8 @@ async def get_analytics_summary(tenant_id: str, user: dict) -> dict:
     }
     dashboard_summary = _build_dashboard_summary(
         tenant_name=tenant.get("name", "This business"),
-        language_mode=get_language_mode(tenant.get("settings")),
+        language_mode=get_language_mode(settings),
+        currency=currency,
         summary={
             "totalTransactions": total_transactions,
             "totalOrders": total_orders,
@@ -200,7 +200,7 @@ async def get_analytics_summary(tenant_id: str, user: dict) -> dict:
         },
         conversion=conversion,
         top_items=top_items,
-        low_stock_items=low_stock_items,
+        low_stock_count=low_stock_count,
         trends=trends,
     )
     category_insights = build_category_analytics_insights(tenant, {
@@ -229,6 +229,9 @@ async def get_analytics_summary(tenant_id: str, user: dict) -> dict:
             "grossRevenue": round(float(revenue.get("grossRevenue", 0) or 0), 2),
             "averageOrderValue": round(float(revenue.get("averageOrderValue", 0) or 0), 2),
         },
+        "currency": currency,
+        "timezone": zone.key,
+        "otherCurrencyOrders": other_currency_orders,
         "trends": trends,
         "topItems": top_items,
         "conversion": conversion,
@@ -240,9 +243,45 @@ async def get_analytics_summary(tenant_id: str, user: dict) -> dict:
             "insights": category_insights,
         },
         "lowStockItems": low_stock_items,
+        "lowStockCount": low_stock_count,
         "recentTransactions": recent_transactions,
         "generatedAt": now.isoformat(),
     }
+
+
+def _utc_iso(value):
+    if isinstance(value, datetime):
+        return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).isoformat()
+    return value
+
+
+async def _load_low_stock(db, tenant_id):
+    alerts = []
+    async for item in db.items.find(
+        {"tenantId": tenant_id, "status": "active", "isStockTracked": True},
+        {"name": 1, "stock": 1, "variants": 1, "isStockTracked": 1, "itemType": 1, "isBookable": 1},
+    ):
+        variants = [variant for variant in item.get("variants") or [] if variant.get("isActive", True)]
+        candidates = []
+        for variant in variants or [None]:
+            stock = variant or item.get("stock") or {}
+            available = get_line_availability(item, 1, variant)["availableQuantity"]
+            threshold = float(stock.get("lowStockThreshold") or 0)
+            if available is not None and available <= threshold:
+                candidates.append((available, threshold, variant))
+        if candidates:
+            available, threshold, variant = min(candidates, key=lambda entry: (entry[0], -entry[1]))
+            view = serialize_document(item)
+            view["stock"] = {
+                **(view.get("stock") or {}),
+                "quantity": (variant.get("stockQuantity") if variant else (item.get("stock") or {}).get("quantity")) or 0,
+                "availableQuantity": available,
+                "lowStockThreshold": threshold,
+            }
+            view["variantName"] = (variant or {}).get("name")
+            alerts.append(view)
+    alerts.sort(key=lambda row: (row["stock"]["availableQuantity"], row.get("name") or "", row["id"]))
+    return alerts[:5], len(alerts)
 
 
 def _safe_percentage(numerator: int, denominator: int) -> float:
@@ -251,43 +290,43 @@ def _safe_percentage(numerator: int, denominator: int) -> float:
     return round((numerator / denominator) * 100, 1)
 
 
-def _build_dashboard_summary(tenant_name: str, language_mode: str, summary: dict, revenue: dict, conversion: dict, top_items: list[dict], low_stock_items: list[dict], trends: list[dict]) -> str:
+def _build_dashboard_summary(tenant_name: str, language_mode: str, summary: dict, revenue: dict, conversion: dict, top_items: list[dict], low_stock_count: int, trends: list[dict], currency: str) -> str:
     total_transactions = summary.get("totalTransactions", 0)
     total_orders = summary.get("totalOrders", 0)
     gross_revenue = revenue.get("grossRevenue", 0)
     avg_order_value = revenue.get("averageOrderValue", 0)
     top_item = top_items[0]["name"] if top_items else "no clear top item yet"
     if language_mode == "roman_urdu":
-        low_stock_note = f"{len(low_stock_items)} low-stock item(s) ko tawajjo chahiye." if low_stock_items else "Filhal low-stock pressure nahi hai."
+        low_stock_note = f"{low_stock_count} low-stock item(s) ko tawajjo chahiye." if low_stock_count else "Filhal low-stock pressure nahi hai."
     elif language_mode == "mixed":
-        low_stock_note = f"{len(low_stock_items)} low-stock item(s) ko attention chahiye." if low_stock_items else "Filhal low-stock pressure nahi hai."
+        low_stock_note = f"{low_stock_count} low-stock item(s) ko attention chahiye." if low_stock_count else "Filhal low-stock pressure nahi hai."
     else:
-        low_stock_note = f"{len(low_stock_items)} low-stock item(s) need attention." if low_stock_items else "No low-stock pressure right now."
+        low_stock_note = f"{low_stock_count} low-stock item(s) need attention." if low_stock_count else "No low-stock pressure right now."
     last_two = trends[-2:] if len(trends) >= 2 else trends
     revenue_delta = 0
     if len(last_two) == 2:
         revenue_delta = round(last_two[-1]["revenue"] - last_two[0]["revenue"], 2)
     if language_mode == "roman_urdu":
         momentum_note = (
-            f"Recent days ke muqable mein revenue PKR {revenue_delta} up hai."
+            f"Recent days ke muqable mein revenue {currency} {revenue_delta} up hai."
             if revenue_delta > 0
-            else f"Recent days ke muqable mein revenue PKR {abs(revenue_delta)} down hai."
+            else f"Recent days ke muqable mein revenue {currency} {abs(revenue_delta)} down hai."
             if revenue_delta < 0
             else "Recent days mein revenue stable raha hai."
         )
     elif language_mode == "mixed":
         momentum_note = (
-            f"Recent days ke muqable mein revenue PKR {revenue_delta} up hai."
+            f"Recent days ke muqable mein revenue {currency} {revenue_delta} up hai."
             if revenue_delta > 0
-            else f"Recent days ke muqable mein revenue PKR {abs(revenue_delta)} down hai."
+            else f"Recent days ke muqable mein revenue {currency} {abs(revenue_delta)} down hai."
             if revenue_delta < 0
             else "Recent days mein revenue stable hai."
         )
     else:
         momentum_note = (
-            f"Revenue gained PKR {revenue_delta} versus the earlier recent day."
+            f"Revenue gained {currency} {revenue_delta} versus the earlier recent day."
             if revenue_delta > 0
-            else f"Revenue is down PKR {abs(revenue_delta)} versus the earlier recent day."
+            else f"Revenue is down {currency} {abs(revenue_delta)} versus the earlier recent day."
             if revenue_delta < 0
             else "Revenue is stable across the latest visible days."
         )
@@ -303,4 +342,5 @@ def _build_dashboard_summary(tenant_name: str, language_mode: str, summary: dict
         quote_approval_rate=conversion.get("quoteApprovalRate", 0),
         momentum_note=momentum_note,
         low_stock_note=low_stock_note,
+        currency=currency,
     )

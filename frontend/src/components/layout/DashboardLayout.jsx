@@ -9,10 +9,8 @@ import {
   Building2,
   ClipboardCheck,
   CreditCard,
-  Crown,
   ExternalLink,
   FileText,
-  FileUp,
   Globe,
   LayoutDashboard,
   ListChecks,
@@ -26,58 +24,66 @@ import {
   Sparkles,
   SquareStack,
   Store,
+  UserRound,
   Users,
 } from "lucide-react";
 import { Shell } from "./Shell.jsx";
 import { useEffect } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
+import { BusinessSetupProvider, setupPath, useBusinessSetup } from "../../context/BusinessSetupContext.jsx";
+import { BusinessSetupNavigation } from "../../features/dashboard/BusinessSetupGuide.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useModules } from "../../context/ModuleContext.jsx";
 import { useTenant } from "../../context/TenantContext.jsx";
 import { logoutBusiness } from "../../services/authApi.js";
 import { resolveUploadUrl } from "../../services/publicWebsiteApi.js";
+import { isDebugMode } from "../../utils/displaySafety.js";
 
 const navItems = [
-  // --- Core Business Operations ---
   { to: "/dashboard", label: "Dashboard", end: true, icon: LayoutDashboard, section: "Main" },
-  { to: "/dashboard/transactions", label: "Orders & Sales", icon: Receipt, section: "Main" },
-  { to: "/dashboard/items", label: "Products & Stock", moduleCode: "items", icon: Boxes, section: "Main" },
-  { to: "/dashboard/customers", label: "Customers", moduleCode: "customers", icon: Users, section: "Main" },
 
-  // --- Sales Channels & Storefront ---
+  { to: "/dashboard/launch-wizard", label: "Launch Guide", icon: Rocket, section: "Business Setup" },
+  { to: "/dashboard/business", label: "Business Settings", icon: Building2, section: "Business Setup" },
+  { to: "/dashboard/modules", label: "Features & Modules", icon: SquareStack, section: "Business Setup" },
+  { to: "/dashboard/custom-fields", label: "Custom Fields", icon: Settings2, section: "Business Setup" },
+
+  { to: "/dashboard/items", label: "Products & Stock", moduleCode: "items", icon: Boxes, section: "Business Operations" },
+  { to: "/dashboard/transactions", label: "Orders & Sales", icon: Receipt, section: "Business Operations" },
+  { to: "/dashboard/customers", label: "Customers", moduleCode: "customers", icon: Users, section: "Business Operations" },
+  { to: "/dashboard/payments", label: "Payments", moduleCode: "payments", icon: CreditCard, section: "Business Operations" },
+
   { to: "/dashboard/public-website", label: "Website & Storefront", moduleCode: "website_builder", icon: Globe, section: "Sales Channels" },
-  { to: "/dashboard/cashiers", label: "Cashier & POS", moduleCode: "cashier", icon: Store, section: "Sales Channels" },
-  { to: "/dashboard/payments", label: "Payments", moduleCode: "payments", icon: CreditCard, section: "Sales Channels" },
+  { to: "/dashboard/cashiers", label: "Cashier & POS", icon: Store, section: "Sales Channels" },
 
-  // --- AI & Smart Automation ---
-  { to: "/dashboard/whatsapp-agent", label: "WhatsApp Assistant", moduleCode: "whatsapp_agent", icon: MessageCircle, section: "AI & Automation" },
-  { to: "/dashboard/ai-conversations", label: "AI Customer Chat", moduleCode: "ai_chat", icon: MessageSquare, section: "AI & Automation" },
   { to: "/dashboard/knowledge-base", label: "Knowledge Base", moduleCode: "ai_chat", icon: FileText, section: "AI & Automation" },
+  { to: "/dashboard/ai-conversations", label: "AI Customer Chat", moduleCode: "ai_chat", icon: MessageSquare, section: "AI & Automation" },
+  { to: "/dashboard/whatsapp-agent", label: "WhatsApp Assistant", moduleCode: "whatsapp_agent", icon: MessageCircle, section: "AI & Automation" },
   { to: "/dashboard/owner-agent", label: "Owner Assistant", moduleCode: "owner_agent", icon: Bot, section: "AI & Automation" },
   { to: "/dashboard/agent-tools", label: "Agent Tools", moduleCode: "ai_chat", icon: Sparkles, section: "AI & Automation" },
 
-  // --- Insights & Reports ---
   { to: "/dashboard/analytics", label: "Analytics & Trends", moduleCode: "analytics", icon: BarChart3, section: "Reports & Insights" },
   { to: "/dashboard/reports", label: "Daily Reports", moduleCode: "reports", icon: ClipboardCheck, section: "Reports & Insights" },
   { to: "/dashboard/notifications", label: "Notifications", moduleCode: "notifications", icon: Bell, section: "Reports & Insights" },
 
-  // --- Business Settings & Configuration ---
-  { to: "/dashboard/profile", label: "My Profile", icon: Users, section: "Settings" },
-  { to: "/dashboard/business", label: "Business Settings", icon: Building2, section: "Settings" },
-  { to: "/dashboard/modules", label: "Add-on Features", icon: SquareStack, section: "Settings" },
-  { to: "/dashboard/custom-fields", label: "Custom Fields", icon: Settings2, section: "Settings" },
-  { to: "/dashboard/launch-wizard", label: "Launch Guide", icon: Rocket, section: "Settings" },
+  { to: "/dashboard/profile", label: "My Profile", icon: UserRound, section: "Account" },
 
-  // --- System Audit & Verification (Dedicated for testing, health, and release submission) ---
-  { to: "/dashboard/deployment-readiness", label: "System Health", icon: Activity, section: "System & Tools" },
-  { to: "/dashboard/final-qa", label: "QA Checklist", icon: ListChecks, section: "System & Tools" },
-  { to: "/dashboard/submission-center", label: "Submission Package", icon: SendHorizonal, section: "System & Tools" },
+  { to: "/dashboard/deployment-readiness", label: "System Health", icon: Activity, section: "System & Tools", debugOnly: true },
+  { to: "/dashboard/final-qa", label: "QA Checklist", icon: ListChecks, section: "System & Tools", debugOnly: true },
+  { to: "/dashboard/submission-center", label: "Submission Package", icon: SendHorizonal, section: "System & Tools", debugOnly: true },
 ];
 
-const NAV_SECTION_ORDER = ["Main", "Sales Channels", "AI & Automation", "Reports & Insights", "Settings", "System & Tools"];
+const sectionOrder = [...new Set(navItems.map(({ section }) => section))];
 
 export function DashboardLayout() {
+  return (
+    <BusinessSetupProvider>
+      <OwnerWorkspace />
+    </BusinessSetupProvider>
+  );
+}
+
+function OwnerWorkspace() {
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -110,8 +116,8 @@ export function DashboardLayout() {
   ];
   const pageBringsOwnHeading = SELF_HEADED_ROUTES.includes(location.pathname);
   const { clearSession, refreshSession, user } = useAuth();
-  const { tenants, selectedTenant, selectTenant, refreshTenants } = useTenant();
-  const { enabledModules, tenantModules, tenantPlan, refreshTenantModules } = useModules();
+  const { tenants, selectedTenant, selectTenant, refreshTenants, isLoadingTenants } = useTenant();
+  const { enabledModules: accessibleModules, refreshTenantModules } = useModules();
 
   useEffect(() => {
     refreshTenants().catch(() => {});
@@ -123,10 +129,8 @@ export function DashboardLayout() {
       if (!currentUser) {
         return;
       }
-      await refreshTenants().catch(() => {});
+      await refreshTenants({ background: true }).catch(() => {});
     }
-
-    syncWorkspace().catch(() => {});
 
     function handleFocus() {
       syncWorkspace().catch(() => {});
@@ -143,33 +147,39 @@ export function DashboardLayout() {
     };
   }, [refreshSession, refreshTenants]);
 
+  const selectedModuleCodes = selectedTenant?.enabledModuleCodes?.join();
   useEffect(() => {
     refreshTenantModules(selectedTenant?.id).catch(() => {});
-  }, [selectedTenant?.id, selectedTenant?.updatedAt, refreshTenantModules]);
+  }, [selectedTenant?.id, selectedTenant?.updatedAt, selectedModuleCodes, refreshTenantModules]);
 
-  const accessibleModules = tenantModules.length
-    ? tenantModules
-        .filter((module) => module.tenantStatus === "enabled" && module.planAccess?.isIncluded !== false)
-        .map((module) => module.code)
-    : enabledModules;
   const websiteIsPublished = selectedTenant?.websiteStatus === "published";
-  const visibleNav = navItems.filter((item) => {
-    if (websiteIsPublished && item.hideWhenPublished) return false;
-    return !item.moduleCode || accessibleModules.includes(item.moduleCode);
-  });
-  const navSections = NAV_SECTION_ORDER.map((title) => {
-    const items = visibleNav.filter((item) => item.section === title);
-    const hasActiveItem = items.some((item) =>
-      item.end ? location.pathname === item.to : location.pathname.startsWith(item.to)
-    );
+  const setup = useBusinessSetup();
+  const nextStep = [401, 403, 404].includes(setup.error?.response?.status) ? null : setup.data?.nextStep;
+  const visibleNav = navItems.filter((item) =>
+    (!item.debugOnly || isDebugMode) && (!item.moduleCode || accessibleModules.includes(item.moduleCode))
+  );
+  const isCurrentItem = (item) => location.pathname === item.to
+    || (!item.end && location.pathname.startsWith(`${item.to}/`));
+  const startingSetup = !selectedTenant && !isLoadingTenants && location.pathname === "/dashboard/business"
+    && new URLSearchParams(location.search).get("setup") === "business";
+  let nextSetupLink = nextStep
+    ? setupPath(nextStep, { ...selectedTenant, enabledModuleCodes: accessibleModules })
+    : startingSetup ? setupPath("business") : "";
+  if (nextSetupLink && !visibleNav.some((item) => item.to === nextSetupLink.split("?")[0])) {
+    nextSetupLink = setupPath("launch");
+  }
+  const nextSetupPath = nextSetupLink.split("?")[0];
+  const navSections = sectionOrder.map((title) => {
+    const items = visibleNav
+      .filter((item) => item.section === title)
+      .map((item) => item.to === nextSetupPath ? { ...item, recommendedTo: nextSetupLink } : item);
     return {
       title,
-      // Keep section open if it contains the active page OR is 'Main', otherwise collapse to prevent tall scroll overflow
-      collapsedByDefault: !hasActiveItem && title !== "Main",
+      collapsedByDefault: title !== "Main" && !items.some((item) => isCurrentItem(item) || item.recommendedTo),
       items,
     };
   }).filter((section) => section.items.length);
-  const websiteUrl = selectedTenant?.slug ? `/businesses/${selectedTenant.slug}` : "";
+  const websiteUrl = selectedTenant?.slug && accessibleModules.includes("website_builder") ? `/businesses/${selectedTenant.slug}` : "";
 
   // Rendered inside the dark rail, clean, compact and easy to switch businesses
   const asideExtra = (
@@ -199,6 +209,7 @@ export function DashboardLayout() {
         {tenants.length > 1 ? (
           <select
             className="flex-1 rounded-xl border border-white/15 bg-slate-900 px-2.5 py-1.5 text-xs font-bold text-white outline-none transition focus:border-sky-400 [color-scheme:dark] [&>option]:bg-slate-900 [&>option]:text-white truncate"
+            aria-label="Switch business"
             value={selectedTenant?.id || ""}
             onChange={(event) => selectTenant(tenants.find((tenant) => tenant.id === event.target.value) || null)}
           >
@@ -213,12 +224,6 @@ export function DashboardLayout() {
             {selectedTenant?.name || "My Store"}
           </span>
         )}
-
-        {selectedTenant ? (
-          <span className="shrink-0 rounded-full bg-gradient-to-r from-blue-600 to-sky-500 px-2 py-0.5 text-[9px] font-black uppercase tracking-wider text-white shadow-xs">
-            {tenantPlan?.displayName || "Free"}
-          </span>
-        ) : null}
       </div>
 
       {websiteUrl ? (
@@ -269,9 +274,7 @@ export function DashboardLayout() {
   );
 
   // Determine current active navigation item for the topbar breadcrumb pill
-  const activeNavItem = navItems.find((item) =>
-    item.end ? location.pathname === item.to : location.pathname.startsWith(item.to)
-  ) || navItems[0];
+  const activeNavItem = navItems.find(isCurrentItem) || navItems[0];
   const ActiveIcon = activeNavItem?.icon || LayoutDashboard;
   const activeSection = activeNavItem?.section || "Main";
   const activeLabel = activeNavItem?.label || "Dashboard";
@@ -322,7 +325,7 @@ export function DashboardLayout() {
         </StorefrontLink>
       ) : null}
 
-      <Link
+      {accessibleModules.includes("notifications") && <Link
         to="/dashboard/notifications"
         className="relative grid h-9 w-9 shrink-0 place-items-center rounded-full border border-line/80 bg-white/90 text-muted shadow-xs backdrop-blur transition hover:border-brand/40 hover:bg-brand-50 hover:text-brand active:scale-95"
         title="Notifications"
@@ -330,14 +333,7 @@ export function DashboardLayout() {
       >
         <Bell size={16} />
         <span className="absolute top-1.5 right-1.5 h-2.5 w-2.5 rounded-full bg-sky-500 ring-2 ring-white shadow-[0_0_6px_rgba(56,189,248,0.8)]" />
-      </Link>
-
-      {selectedTenant ? (
-        <span className="hidden items-center gap-1.5 rounded-full border border-blue-200/80 bg-gradient-to-r from-blue-50 via-sky-50 to-indigo-50 px-3 py-1 text-xs font-black text-brand shadow-xs xl:inline-flex">
-          <Crown size={13} className="text-amber-500 fill-amber-400" />
-          {tenantPlan?.displayName || "Basic Free"}
-        </span>
-      ) : null}
+      </Link>}
 
       <span className="hidden h-7 w-px bg-line/80 sm:block" />
 
@@ -365,6 +361,7 @@ export function DashboardLayout() {
 
   return (
     <Shell
+      beforeOutlet={<BusinessSetupNavigation />}
       theme="owner"
       title="Business Dashboard"
       subtitle={selectedTenant ? selectedTenant.name : "Create your first business"}

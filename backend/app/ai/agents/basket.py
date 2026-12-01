@@ -24,20 +24,26 @@ line", one place where a variant is validated.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from contextlib import asynccontextmanager
+from copy import deepcopy
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Protocol, runtime_checkable
 
 from bson import ObjectId
+from pymongo.errors import DuplicateKeyError
 
 from app.core.config import settings
 from app.db.mongodb import get_database
+from app.db.atomic_checkout import atomic_checkout
 from app.core.cart_lines import (
     build_cart_line,
     cart_line_key,
     cart_line_unit_price,
     find_cart_line,
 )
+from app.services.customer_cart_store import active_cart_scope, cart_changed, cart_version, write_cart_items
 from app.services.localization_service import normalize_optional_pk_phone_or_blank
 
 logger = logging.getLogger(__name__)
@@ -98,7 +104,7 @@ class BasketLine:
     subtotal: float
     selectedVariantIndex: int | None = None
     selectedVariantName: str = ""
-    selectedOptions: dict[str, Any] = field(default_factory=dict)
+    selectedOptions: dict[str, Any] = dataclass_field(default_factory=dict)
     variantSku: str = ""
 
     def public_dict(self) -> dict[str, Any]:
@@ -305,59 +311,97 @@ class CartBasket(_BaseBasket):
 
     def __init__(self, tenant: dict[str, Any], identity: BasketIdentity, customer_user_id: ObjectId) -> None:
         super().__init__(tenant, identity)
+        self.scope = active_cart_scope(customer_user_id, self.tenantId)
         self.customerUserId = customer_user_id
+        self._observed = None
+        self._staged = None
+        self.confirmation_conversation = None
 
     async def _cart_document(self) -> dict[str, Any] | None:
-        db = get_database()
-        return await db.carts.find_one(
-            {"customerUserId": self.customerUserId, "tenantId": self.tenantId, "status": "active"}
-        )
+        return await get_database().carts.find_one(self.scope)
+
+    @property
+    def observed_version(self):
+        return cart_version(self._observed)
 
     async def _stored_lines(self) -> list[dict[str, Any]]:
-        cart = await self._cart_document()
-        return list(cart.get("items", [])) if cart else []
+        if self._staged is not None:
+            return deepcopy(self._staged)
+        self._observed = await self._cart_document()
+        return deepcopy((self._observed or {}).get("items", []))
 
     async def _write_lines(self, lines: list[dict[str, Any]]) -> None:
-        db = get_database()
-        now = datetime.now(timezone.utc)
-        cart = await self._cart_document()
-        if cart:
-            await db.carts.update_one({"_id": cart["_id"]}, {"$set": {"items": lines, "updatedAt": now}})
-            return
-        await db.carts.insert_one(
-            {
-                "customerUserId": self.customerUserId,
-                "tenantId": self.tenantId,
-                "items": lines,
-                "status": "active",
-                "createdAt": now,
-                "updatedAt": now,
-            }
-        )
+        if self._staged is not None:
+            self._staged = lines
+        elif not await write_cart_items(get_database(), self.scope, self._observed, lines):
+            raise cart_changed()
 
+    @asynccontextmanager
+    async def action_batch(self, version):
+        cart = await self._cart_document()
+        if cart_version(cart) != version:
+            raise cart_changed()
+        old_lines = (cart or {}).get("items", [])
+        self._staged = deepcopy(old_lines)
+        try:
+            yield
+            if self._staged != old_lines:
+                await self._commit_actions(cart)
+        finally:
+            self._staged = None
+
+    async def _commit_actions(self, cart):
+        db = get_database()
+        conversation = self.confirmation_conversation
+        if not conversation:
+            if not await write_cart_items(db, self.scope, cart, self._staged):
+                raise cart_changed()
+            return
+
+        async def apply(session):
+            # A context switch can invalidate a proposal without touching cart items.
+            # Fence the same live conversation lease and exact cart in one transaction.
+            now = datetime.now(timezone.utc)
+            result = await db.conversations.update_one({
+                "_id": conversation["_id"], "customerUserId": self.customerUserId,
+                "tenantId": self.tenantId, "channel": "customer_portal", "status": "open",
+                "shoppingLease.token": conversation["shoppingLease"]["token"],
+                "shoppingLease.expiresAt": {"$gt": now},
+            }, {"$set": {"shoppingLease.cartMutation": ObjectId()}}, session=session)
+            if not result.matched_count or not await write_cart_items(db, self.scope, cart, self._staged, session=session):
+                raise cart_changed()
+
+        await atomic_checkout(db, apply)
+
+    async def summary(self) -> dict[str, Any]:
+        summary = await super().summary()
+        return {**summary, "cartVersion": self.observed_version}
 
     async def get_checkout_draft(self) -> dict[str, Any]:
         cart = await self._cart_document()
         return normalize_checkout_draft((cart or {}).get("checkoutDraft"))
 
-    async def _write_checkout_draft(self, draft: dict[str, Any]) -> None:
+    async def set_checkout_draft(self, values: dict[str, Any]) -> dict[str, Any]:
         db = get_database()
-        now = datetime.now(timezone.utc)
-        cart = await self._cart_document()
-        if cart:
-            await db.carts.update_one({"_id": cart["_id"]}, {"$set": {"checkoutDraft": draft, "updatedAt": now}})
-            return
-        await db.carts.insert_one(
-            {
-                "customerUserId": self.customerUserId,
-                "tenantId": self.tenantId,
-                "items": [],
-                "checkoutDraft": draft,
-                "status": "active",
-                "createdAt": now,
-                "updatedAt": now,
-            }
-        )
+        incoming = {field: value for field, value in normalize_checkout_draft(values).items() if value}
+        for _ in range(12):
+            cart = await self._cart_document()
+            draft = {**normalize_checkout_draft((cart or {}).get("checkoutDraft")), **incoming}
+            now = datetime.now(timezone.utc)
+            if cart:
+                result = await db.carts.update_one({**self.scope, "_id": cart["_id"], "checkoutDraft": cart.get("checkoutDraft")},
+                    {"$set": {"checkoutDraft": draft, "updatedAt": now}})
+                if result.matched_count:
+                    return draft
+            elif not incoming:
+                return draft
+            else:
+                try:
+                    await db.carts.insert_one({**self.scope, "items": [], "checkoutDraft": draft, "createdAt": now, "updatedAt": now})
+                except DuplicateKeyError:
+                    continue
+                return draft
+        raise cart_changed()
 
 
 class DraftBasket(_BaseBasket):

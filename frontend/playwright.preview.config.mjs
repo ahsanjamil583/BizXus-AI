@@ -7,6 +7,7 @@ import { defineConfig } from "@playwright/test";
 const frontend = path.dirname(fileURLToPath(import.meta.url));
 const database = process.env.BIZXUS_PREVIEW_TEST_DB ||= `bizxus_preview_test_${randomBytes(8).toString("hex")}`;
 if (!/^bizxus_preview_test_[a-f0-9]{16}$/.test(database)) throw new Error("Invalid disposable preview database name");
+const mongoUri = process.env.BIZXUS_TEST_MONGODB_URI || "mongodb://127.0.0.1:27017";
 const backend = "http://127.0.0.1:18189";
 
 export default defineConfig({
@@ -27,7 +28,7 @@ export default defineConfig({
       cwd: path.resolve(frontend, "../backend"), url: `${backend}/api/v1/health`, reuseExistingServer: false,
       timeout: 90000,
       env: {
-        BIZXUS_PREVIEW_BROWSER_TEST: "1", MONGODB_URI: "mongodb://127.0.0.1:27017", MONGODB_DB_NAME: database,
+        BIZXUS_PREVIEW_BROWSER_TEST: "1", MONGODB_URI: mongoUri, MONGODB_DB_NAME: database,
         MULTI_INSTANCE_MODE: "false", APP_ENV: "test", JWT_SECRET_KEY: randomBytes(48).toString("base64url"),
         DEFAULT_ADMIN_FULL_NAME: "", DEFAULT_ADMIN_EMAIL: "", DEFAULT_ADMIN_PHONE: "", DEFAULT_ADMIN_PASSWORD: "",
         OPENAI_API_KEY: "", GROQ_API_KEY: "", SMTP_HOST: "", SMTP_USERNAME: "", SMTP_PASSWORD: "",

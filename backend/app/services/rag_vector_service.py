@@ -63,22 +63,29 @@ async def _upsert_knowledge_document_vectors(document: dict) -> dict:
         delete_knowledge_document_vectors(document)
         return {"chunkCount": 0, "embeddingProvider": "none"}
 
+    source_type = str(document.get("sourceType", ""))
+    audience = document.get("audience")
+    if audience not in {"private", "customer"}:
+        audience = "customer" if source_type == "tenant_profile" else "unclassified"
+
     embeddings = []
     ids = []
     metadatas = []
     documents = []
     provider = "local-hash-v1"
 
+    chroma_doc_id = str(document.get("chromaDocumentId") or f"{source_type or 'knowledge'}_{document['_id']}")
     for index, chunk in enumerate(chunks):
         embedding, provider = await generate_embedding(chunk)
-        ids.append(f"{document['chromaDocumentId']}::chunk::{index}")
+        ids.append(f"{chroma_doc_id}::chunk::{index}")
         documents.append(chunk)
         embeddings.append(embedding)
         metadatas.append(
             {
                 "tenantId": str(tenant_id),
                 "knowledgeDocumentId": str(document["_id"]),
-                "sourceType": str(document.get("sourceType", "")),
+                "sourceType": source_type,
+                "audience": audience,
                 "title": str(document.get("title", "")),
                 "moduleCode": str(document.get("moduleCode", "")),
                 "tags": ", ".join(str(tag) for tag in document.get("tags", [])[:12]),
@@ -159,16 +166,29 @@ def _vector_confidence(distance: float | int | None) -> float:
     return max(0.0, min(1.0, 1.0 - float(distance)))
 
 
-async def hybrid_retrieve_knowledge(tenant: dict, query_text: str, limit: int = 5) -> list[dict]:
+async def hybrid_retrieve_knowledge(
+    tenant: dict, query_text: str, limit: int = 5, *, customer_visible: bool = False, exclude_private: bool = False,
+) -> list[dict]:
     db = get_database()
     tenant_id = tenant["_id"]
+    scope = {"tenantId": tenant_id, "isActive": True}
+    vector_filter = {"isActive": True}
+    if customer_visible:
+        scope["$or"] = [
+            {"sourceType": "tenant_profile", "sourceId": tenant_id},
+            {"sourceType": {"$in": ["owner_text", "owner_upload"]}, "audience": "customer"},
+        ]
+        vector_filter = {"$and": [vector_filter, {"$or": [{"sourceType": "tenant_profile"}, {"audience": "customer"}]}]}
+    elif exclude_private:
+        scope["audience"] = {"$ne": "private"}
+        vector_filter = {"$and": [vector_filter, {"audience": {"$ne": "private"}}]}
     try:
         collection = chroma_client.get_or_create_collection(_collection_name(tenant_id))
         query_embedding, _ = await generate_embedding(query_text)
         vector_results = collection.query(
             query_embeddings=[query_embedding],
             n_results=max(limit * 2, 6),
-            where={"isActive": True},
+            where=vector_filter,
             include=["documents", "metadatas", "distances"],
         )
     except Exception as exc:
@@ -202,17 +222,11 @@ async def hybrid_retrieve_knowledge(tenant: dict, query_text: str, limit: int = 
         if not existing or (vector_confidence + keyword_confidence) > (existing["vectorConfidence"] + existing["keywordConfidence"]):
             merged[knowledge_id] = row
 
-    lexical_query = {
-        "tenantId": tenant_id,
-        "isActive": True,
-        "$or": (
-            [{"content": {"$regex": token, "$options": "i"}} for token in list(query_tokens)[:8]]
-            + [{"title": {"$regex": token, "$options": "i"}} for token in list(query_tokens)[:8]]
-        )
-        if query_tokens
-        else [],
-    }
-    lexical_cursor = db.knowledge_documents.find(lexical_query if lexical_query["$or"] else {"tenantId": tenant_id, "isActive": True}).sort("updatedAt", -1).limit(limit * 2)
+    lexical_query = scope
+    if query_tokens:
+        terms = [{field: {"$regex": token, "$options": "i"}} for field in ("content", "title") for token in sorted(query_tokens)[:8]]
+        lexical_query = {"$and": [scope, {"$or": terms}]} if customer_visible else {**scope, "$or": terms}
+    lexical_cursor = db.knowledge_documents.find(lexical_query).sort("updatedAt", -1).limit(limit * 2)
     async for document in lexical_cursor:
         serialized = serialize_document(document)
         knowledge_id = serialized["id"]
@@ -240,7 +254,7 @@ async def hybrid_retrieve_knowledge(tenant: dict, query_text: str, limit: int = 
     knowledge_ids = [ObjectId(key) for key in merged.keys() if ObjectId.is_valid(key)]
     knowledge_map = {
         str(document["_id"]): serialize_document(document)
-        async for document in db.knowledge_documents.find({"_id": {"$in": knowledge_ids}, "tenantId": tenant_id, "isActive": True})
+        async for document in db.knowledge_documents.find({**scope, "_id": {"$in": knowledge_ids}})
     } if knowledge_ids else {}
 
     ranked = []

@@ -1,3 +1,4 @@
+import { invalidateBusinessSetup } from "./businessSetupApi.js";
 import { apiClient } from "./apiClient.js";
 
 export async function getLaunchStatus(tenantId) {
@@ -5,17 +6,8 @@ export async function getLaunchStatus(tenantId) {
   return response.data.data;
 }
 
-export async function applyLaunchProfile(tenantId, payload) {
-  const response = await apiClient.post(`/tenants/${tenantId}/launch/apply-profile`, payload);
-  return response.data.data;
-}
-
-export async function requestPackageUpgrade(tenantId, payload) {
-  const response = await apiClient.post(`/tenants/${tenantId}/launch/request-upgrade`, payload);
-  return response.data.data;
-}
-
 export async function finalizeLaunch(tenantId, payload) {
   const response = await apiClient.post(`/tenants/${tenantId}/launch/finalize`, payload);
+  await invalidateBusinessSetup(tenantId);
   return response.data.data;
 }

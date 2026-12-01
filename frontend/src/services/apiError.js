@@ -47,3 +47,8 @@ export function getApiErrorMessage(error, fallback = "Request failed.") {
 
   return fallback;
 }
+
+export function getCustomFieldErrors(error) {
+  const detail = error?.response?.data?.detail;
+  return Array.isArray(detail) ? detail.filter((entry) => entry?.key && entry?.message) : [];
+}

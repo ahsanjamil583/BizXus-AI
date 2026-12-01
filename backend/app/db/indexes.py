@@ -2,6 +2,7 @@ import logging
 
 from app.core.config import settings
 from app.db.mongodb import get_database, get_mongo_status
+from app.services.customer_cart_store import ACTIVE_CART_INDEX
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +81,9 @@ async def create_indexes() -> None:
     await _ensure_index(db.items, [("tenantId", 1), ("status", 1)])
     await _ensure_index(db.items, [("tenantId", 1), ("itemType", 1)])
     await _ensure_index(db.items, [("tenantId", 1), ("categoryId", 1)])
+    await _ensure_index(db.items, [("status", 1), ("isSellable", 1), ("isBookable", 1), ("tenantId", 1), ("price", 1)])
+    await _ensure_index(db.items, [("tenantId", 1), ("status", 1), ("itemType", 1), ("price", 1)])
+    await _ensure_index(db.items, [("tenantId", 1), ("status", 1), ("name", 1)])
     # Repeated imports and double-submitted forms created identical active items that
     # customers saw twice. Only active rows are constrained, so archiving a duplicate
     # remains the way to resolve one. Case-insensitive so "Blue Shirt" and "blue shirt"
@@ -112,6 +116,7 @@ async def create_indexes() -> None:
     await _ensure_index(db.transactions, "customerProfileId")
     await _ensure_index(db.transactions, [("tenantId", 1), ("paymentStatus", 1)])
     await _ensure_index(db.transactions, [("tenantId", 1), ("inventoryStatus", 1)])
+    await _ensure_index(db.transactions, [("status", 1), ("transactionType", 1), ("paymentPreference.method", 1), ("reservationExpiresAt", 1)])
     # Cashier accounts. One profile per (business, login) so an owner cannot register the
     # same person twice, and receipt tokens are the public handle for a cashier order.
     await _ensure_index(db.cashiers, [("tenantId", 1), ("userId", 1)], unique=True)
@@ -159,6 +164,14 @@ async def create_indexes() -> None:
     await _ensure_index(db.inventory_movements, [("tenantId", 1), ("itemId", 1), ("createdAt", -1)])
     await _ensure_index(db.carts, [("customerUserId", 1), ("tenantId", 1), ("status", 1)])
     await _ensure_index(db.carts, "tenantId")
+    await _ensure_index(
+        db.carts, [("customerUserId", 1), ("tenantId", 1)], name=ACTIVE_CART_INDEX,
+        unique=True, partialFilterExpression={"status": "active"},
+    )
+    await _ensure_index(
+        db.transactions, "cartCheckout.cartId", name="one_order_per_customer_cart",
+        unique=True, partialFilterExpression={"cartCheckout.cartId": {"$exists": True}},
+    )
     await _ensure_index(db.customer_favorites, [("customerUserId", 1), ("tenantId", 1), ("itemId", 1)], unique=True)
     await _ensure_index(db.customer_favorites, [("customerUserId", 1), ("createdAt", -1)])
     await _ensure_index(db.customer_notifications, [("customerUserId", 1), ("status", 1), ("createdAt", -1)])
@@ -211,6 +224,12 @@ async def create_indexes() -> None:
     # questions, and keeping them indefinitely is a growing liability for no benefit.
     await _ensure_index(db.sms_message_logs, "createdAt", expireAfterSeconds=90 * 24 * 60 * 60)
     await _ensure_index(db.conversations, [("tenantId", 1), ("customerUserId", 1), ("channel", 1), ("status", 1)])
+    await _ensure_index(
+        db.conversations, [("customerUserId", 1), ("channel", 1), ("status", 1)],
+        unique=True,
+        partialFilterExpression={"tenantId": {"$type": "null"}, "channel": "customer_portal", "status": "open"},
+        name="open_customer_marketplace_conversation",
+    )
     await _ensure_index(db.conversations, [("tenantId", 1), ("ownerUserId", 1), ("channel", 1), ("status", 1)])
     await _ensure_index(db.conversations, [("tenantId", 1), ("channel", 1), ("externalCustomerPhone", 1), ("status", 1)])
     await _ensure_index(db.conversations, "lastMessageAt")

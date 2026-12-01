@@ -6,6 +6,7 @@ from bson import ObjectId
 from fastapi import HTTPException, status
 
 from app.core.object_ids import parse_object_id, serialize_document
+from app.core.feature_access import active_business_modules, provision_business_modules
 from app.core.module_guard import ensure_tenant_module_enabled
 from app.core.permissions import get_owned_tenant_or_403
 from app.core.slug import generate_unique_tenant_slug
@@ -15,8 +16,6 @@ from app.services.category_config_service import apply_category_default_custom_f
 from app.services.localization_service import PAKISTAN_PROVINCES, get_language_mode, normalize_optional_email, normalize_optional_pk_phone, normalize_province
 from app.services.rag_index_service import index_tenant_profile_for_rag
 
-PLAN_ORDER = ("starter", "growth", "scale")
-PAID_PLAN_CODES = set()
 ALLOWED_WEBSITE_TEMPLATES = {"default", "catalog", "service"}
 ALLOWED_WEBSITE_SECTION_TYPES = {"hero", "metrics", "catalog", "services", "transaction_form", "testimonials", "faq", "contact"}
 ALLOWED_WEBSITE_PRESETS = {
@@ -31,7 +30,7 @@ def _compute_phase3_onboarding(tenant: dict) -> dict:
     contact = tenant.get("contact", {})
     address = tenant.get("address", {})
     checks = [
-        bool(str(tenant.get("name", "")).strip()),
+        bool(str(tenant.get("name") or "").strip()),
         bool(tenant.get("businessCategoryId")),
         bool(str(contact.get("phone", "")).strip() or str(contact.get("email", "")).strip()),
         bool(str(address.get("city", "")).strip() and str(address.get("province", "")).strip()),
@@ -56,7 +55,6 @@ def _merge_tenant_settings(base_settings: dict | None, extra_settings: dict | No
         "timezone": "Asia/Karachi",
         "languageMode": "mixed",
         "publicVisibility": True,
-        "planCode": "starter",
     }
     if base_settings:
         merged.update(base_settings)
@@ -256,11 +254,6 @@ def _normalize_website_settings(website_settings: dict | None, tenant_name: str)
     }
 
 
-def _normalize_plan_code(plan_code: str | None) -> str:
-    normalized = str(plan_code or "starter").lower()
-    return normalized if normalized in PLAN_ORDER else "starter"
-
-
 async def _get_active_business_category(category_id: str | None) -> dict | None:
     if not category_id:
         return None
@@ -287,109 +280,99 @@ async def _resolve_active_business_category_id(category_id: str | None) -> Objec
     return category["_id"] if category else None
 
 
-async def _validate_plan_change(tenant: dict, next_settings: dict) -> None:
-    return None
-
-
-def _paid_plan_access_status(tenant: dict, plan_code: str) -> str:
-    return "approved"
-
-
-def _ensure_plan_change_allowed(existing: dict, next_settings: dict, user: dict) -> None:
-    return None
-
-
-async def _enable_all_modules_for_new_tenant(tenant_oid: ObjectId, owner: dict, now: datetime) -> list[str]:
-    db = get_database()
-    modules = await db.modules.find({"isActive": True}).to_list(length=300)
-    module_codes = [module["code"] for module in modules]
-    if not module_codes:
-        return []
-    await db.tenant_modules.insert_many(
-        [
-            {
-                "tenantId": tenant_oid,
-                "moduleCode": code,
-                "status": "enabled",
-                "config": {},
-                "enabledBy": owner["_id"],
-                "enabledAt": now,
-                "updatedAt": now,
-            }
-            for code in module_codes
-        ],
-        ordered=False,
-    )
-    await db.tenants.update_one(
-        {"_id": tenant_oid},
-        {"$set": {"enabledModuleCodes": module_codes, "updatedAt": now}},
-    )
-    await audit_log("tenant_all_modules_enabled", owner["_id"], tenant_oid, {"moduleCodes": module_codes})
-    return module_codes
-
-
 async def build_business_formation_criteria(tenant: dict) -> dict:
     db = get_database()
-    contact = tenant.get("contact", {})
-    address = tenant.get("address", {})
-    website_settings = tenant.get("websiteSettings", {})
-    public_items = await db.items.count_documents(
-        {
-            "tenantId": tenant["_id"],
-            "status": "active",
-            "$or": [{"isSellable": True}, {"isBookable": True}],
-        }
+    contact = tenant.get("contact") or {}
+    address = tenant.get("address") or {}
+    website_settings = tenant.get("websiteSettings") or {}
+    template = str(website_settings.get("templateCode") or "").strip() if isinstance(website_settings, dict) else ""
+    website_issue = "" if template else "Choose and save a website template."
+    if template:
+        try:
+            _normalize_website_settings(website_settings, tenant.get("name", "Business"))
+        except HTTPException as exc:
+            website_issue = str(exc.detail)
+
+    # An explicitly configured informational storefront can launch without ordering or inventory.
+    # Older sites with implicit template sections retain their existing catalog requirement.
+    sections = website_settings.get("sections") if isinstance(website_settings, dict) else None
+    showcase = (
+        isinstance(sections, list) and bool(sections)
+        and any(isinstance(section, dict) and section.get("visible", True) for section in sections)
+        and not any(isinstance(section, dict) and section.get("visible", True)
+                    and section.get("type") in {"catalog", "services", "transaction_form"} for section in sections)
     )
-    enabled_modules = tenant.get("enabledModuleCodes", [])
+    catalog_filter = {
+        "tenantId": tenant["_id"],
+        "status": "active",
+        "$or": [{"isSellable": True}, {"isBookable": True}],
+    }
+    public_items = 0 if showcase else await db.items.count_documents(catalog_filter)
+    category_exists = bool(tenant.get("businessCategoryId") and await db.business_categories.find_one(
+        {"_id": tenant["businessCategoryId"]}, {"_id": 1},
+    ))
+    website_module = await db.modules.find_one({"code": "website_builder", "isActive": True}, {"_id": 1})
+    website_enabled = bool(website_module and await db.tenant_modules.find_one(
+        {"tenantId": tenant["_id"], "moduleCode": "website_builder", "status": "enabled"}, {"_id": 1},
+    ))
     checks = [
         {
             "key": "business_name",
             "label": "Business name",
             "message": "Business name is added.",
-            "passed": bool(str(tenant.get("name", "")).strip()),
+            "requirement": "Enter your business name.",
+            "passed": bool(str(tenant.get("name") or "").strip()),
         },
         {
             "key": "business_category",
             "label": "Business category",
             "message": "Business category is selected.",
-            "passed": bool(tenant.get("businessCategoryId")),
+            "requirement": "Select your business category.",
+            "passed": category_exists,
         },
         {
             "key": "business_description",
             "label": "Business description",
             "message": "Description has at least 30 characters.",
-            "passed": len(str(tenant.get("description", "")).strip()) >= 30,
+            "requirement": "Write a business description of at least 30 characters.",
+            "passed": len(str(tenant.get("description") or "").strip()) >= 30,
         },
         {
             "key": "contact",
             "label": "Contact email or phone",
             "message": "A customer contact email or phone is present.",
-            "passed": bool(str(contact.get("email", "")).strip() or str(contact.get("phone", "")).strip()),
+            "requirement": "Add a customer contact email or phone number.",
+            "passed": bool(str(contact.get("email") or "").strip() or str(contact.get("phone") or "").strip()),
         },
         {
             "key": "location",
             "label": "City and province",
             "message": "Business city and province are present.",
-            "passed": bool(str(address.get("city", "")).strip() and str(address.get("province", "")).strip()),
+            "requirement": "Enter both your city and province.",
+            "passed": bool(str(address.get("city") or "").strip() and str(address.get("province") or "").strip()),
         },
         {
             "key": "website_template",
             "label": "Website template",
             "message": "Website template is configured.",
-            "passed": bool(str(website_settings.get("templateCode", "")).strip()),
+            "passed": not website_issue,
+            "requirement": website_issue,
         },
         {
             "key": "public_item",
             "label": "Sellable or bookable item",
-            "message": "At least one active sellable or bookable item is available.",
-            "passed": public_items > 0,
+            "message": "This informational website does not require a catalog." if showcase else "At least one active sellable or bookable item is available.",
+            "passed": showcase or public_items > 0,
+            "required": not showcase,
+            "requirement": "List at least one active sellable product or bookable service.",
             "value": public_items,
         },
         {
             "key": "website_builder",
             "label": "Website builder module",
             "message": "Website Builder module is enabled.",
-            "passed": "website_builder" in enabled_modules,
+            "requirement": "Enable Website Builder under Modules.",
+            "passed": website_enabled,
         },
     ]
     missing = [check for check in checks if not check["passed"]]
@@ -399,6 +382,49 @@ async def build_business_formation_criteria(tenant: dict) -> dict:
         "score": len(checks) - len(missing),
         "total": len(checks),
         "isComplete": not missing,
+    }
+
+
+async def get_business_setup_status(tenant_id: str, user: dict) -> dict:
+    tenant = await get_owned_tenant_or_403(parse_object_id(tenant_id, "tenantId"), user)
+    if "website_builder" not in tenant.get("enabledModuleCodes", []):
+        tenant = await provision_business_modules(tenant)
+    criteria = await build_business_formation_criteria(tenant)
+    checks = {check["key"]: check for check in criteria["checks"]}
+    steps = []
+    for key, keys in (
+        ("business", ("business_name", "business_category", "business_description", "contact", "location")),
+        ("catalog", ("public_item",)),
+        ("storefront", ("website_template",)),
+        ("launch", ("website_builder",)),
+    ):
+        missing = [checks[check] for check in keys if not checks[check]["passed"]]
+        steps.append({"key": key, "complete": not missing, "applicable": any(checks[check].get("required", True) for check in keys),
+                      "missing": [{"key": check["key"], "label": check["label"], "requirement": check.get("requirement")} for check in missing]})
+
+    required_steps = [step for step in steps if step["applicable"]]
+    next_step = next((step["key"] for step in required_steps if not step["complete"]), None)
+    total = len(required_steps)
+    complete = sum(step["complete"] for step in required_steps)
+    tenant_settings = tenant.get("settings") or {}
+    website_hints = (tenant_settings.get("categoryHints") or {}).get("template") or {}
+    website_settings = tenant.get("websiteSettings")
+    offering_template = website_hints.get("recommendedTemplate") or (
+        website_settings.get("templateCode") if isinstance(website_settings, dict) else None
+    )
+    return {
+        "steps": steps,
+        "completedSteps": complete,
+        "remainingSteps": total - complete,
+        "totalSteps": total,
+        "progress": round(100 * complete / total),
+        "nextStep": next_step,
+        "readyForReview": criteria["isComplete"],
+        "offeringType": "service" if offering_template == "service" else "product" if offering_template == "catalog" else "mixed",
+        "websiteStatus": tenant.get("websiteStatus", "not_generated"),
+        "approvalStatus": tenant.get("websiteApprovalStatus", "not_requested"),
+        "approvalNote": tenant.get("websiteApprovalNote", ""),
+        "businessStatus": tenant.get("status", "draft"),
     }
 
 
@@ -414,8 +440,6 @@ async def _validate_tenant_publish_ready(tenant: dict) -> dict:
             },
         )
 
-    website_settings = tenant.get("websiteSettings", {})
-    _normalize_website_settings(website_settings, tenant.get("name", "Business"))
     return criteria
 
 
@@ -451,7 +475,7 @@ async def create_tenant(payload, owner: dict) -> dict:
 
     result = await db.tenants.insert_one(tenant)
     tenant["_id"] = result.inserted_id
-    tenant["enabledModuleCodes"] = await _enable_all_modules_for_new_tenant(tenant["_id"], owner, now)
+    tenant = await provision_business_modules(tenant)
     await apply_category_default_custom_fields(tenant["_id"], category)
     await index_tenant_profile_for_rag(tenant)
     return serialize_document(tenant)
@@ -459,8 +483,9 @@ async def create_tenant(payload, owner: dict) -> dict:
 
 async def list_my_tenants(owner: dict) -> list[dict]:
     db = get_database()
+    modules = await active_business_modules()
     cursor = db.tenants.find({"ownerUserId": owner["_id"]}).sort("createdAt", -1)
-    return [serialize_document(tenant) async for tenant in cursor]
+    return [serialize_document(await provision_business_modules(tenant, modules)) async for tenant in cursor]
 
 
 async def get_tenant(tenant_id: str, user: dict) -> dict:
@@ -511,11 +536,9 @@ async def update_tenant(tenant_id: str, payload, user: dict) -> dict:
 
     merged_snapshot = {**existing, **update}
     update["settings"] = _merge_tenant_settings(existing.get("settings"), update.get("settings"), merged_snapshot)
-    _ensure_plan_change_allowed(existing, update["settings"], user)
     if payload.websiteSettings is not None:
         merged_website_settings = {**(existing.get("websiteSettings") or {}), **(payload.websiteSettings or {})}
         update["websiteSettings"] = _normalize_website_settings(merged_website_settings, update.get("name") or existing.get("name", "Business"))
-    await _validate_plan_change(existing, update["settings"])
     if category:
         update["settings"]["categoryHints"] = build_tenant_category_hints(category)
         if payload.websiteSettings is None:

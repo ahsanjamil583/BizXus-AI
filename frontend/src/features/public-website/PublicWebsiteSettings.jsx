@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
+import { useBusinessSetup, useSetupNavigation } from "../../context/BusinessSetupContext.jsx";
 import { useTenant } from "../../context/TenantContext.jsx";
 import { EASE } from "../../components/ui/motion.jsx";
 import {
@@ -72,6 +73,8 @@ function buildEditorState(tenant) {
 
 export function PublicWebsiteSettings() {
   const { selectedTenant, refreshTenants, selectTenant } = useTenant();
+  const setup = useSetupNavigation("storefront");
+  const setupStatus = useBusinessSetup()?.data;
   const [categories, setCategories] = useState([]);
   const [form, setForm] = useState(buildEditorState(null));
   const [message, setMessage] = useState("");
@@ -211,6 +214,7 @@ export function PublicWebsiteSettings() {
   async function save(e) {
     e.preventDefault();
     if (!selectedTenant || isSaving) return;
+    const shouldContinue = setup.showContinue && e.nativeEvent.submitter?.value === "continue";
     setError("");
     setMessage("");
     setIsSaving(true);
@@ -233,10 +237,11 @@ export function PublicWebsiteSettings() {
           seo: { title: form.seoTitle, description: form.seoDescription },
         },
       });
-      await refreshTenants();
       selectTenant(saved);
+      void refreshTenants({ background: true }).catch(() => {});
       setSavedSignature(JSON.stringify(form));
       setMessage("Saved. Your website is up to date.");
+      if (shouldContinue) setError(await setup.advance(saved));
     } catch (err) {
       setError(getApiErrorMessage(err, "Unable to save website settings."));
     } finally {
@@ -288,9 +293,9 @@ export function PublicWebsiteSettings() {
   const approvalStatus =
     selectedTenant.websiteApprovalStatus ||
     (selectedTenant.websiteStatus === "published" ? "approved" : "not_requested");
-  const approvalChecks = selectedTenant.websiteApprovalCriteria?.checks || [];
+  const currentRequirements = setupStatus?.steps.flatMap(step => step.missing) || [];
   const websiteIsPublished = selectedTenant.websiteStatus === "published";
-  const pendingChecks = approvalChecks.filter((c) => !c.passed);
+  const pendingChecks = currentRequirements;
 
   const publishLabel = websiteIsPublished
     ? "Take offline"
@@ -376,11 +381,14 @@ export function PublicWebsiteSettings() {
             </StorefrontLink>
             <button
               type="button"
+              id="publication"
               onClick={togglePublish}
-              className="inline-flex items-center gap-2 rounded-xl bg-white/10 px-5 py-3 text-xs sm:text-sm font-bold text-white border border-white/20 backdrop-blur hover:bg-white/20 transition"
+              disabled={!websiteIsPublished && (isDirty || setupStatus?.readyForReview === false)}
+              className="disabled:opacity-50 inline-flex items-center gap-2 rounded-xl bg-white/10 px-5 py-3 text-xs sm:text-sm font-bold text-white border border-white/20 backdrop-blur hover:bg-white/20 transition"
             >
               <Rocket size={16} /> {publishLabel}
             </button>
+            {!websiteIsPublished && isDirty && <p className="text-xs text-white">Save website changes before sending it for review.</p>}
           </div>
         </div>
 
@@ -855,6 +863,12 @@ export function PublicWebsiteSettings() {
               >
                 {isSaving ? "Saving…" : "Save changes"}
               </button>
+              {setup.showContinue && (
+                <button type="submit" value="continue" disabled={isSaving}
+                  className="rounded-xl bg-brand px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50">
+                  Save &amp; Continue
+                </button>
+              )}
             </div>
           </div>
         </form>
@@ -905,7 +919,7 @@ export function PublicWebsiteSettings() {
                     <span>
                       <span className="block text-sm font-semibold text-amber-900">{check.label}</span>
                       <span className="mt-0.5 block text-xs leading-relaxed text-amber-800">
-                        {check.message}
+                        {check.requirement}
                       </span>
                     </span>
                   </li>

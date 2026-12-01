@@ -71,7 +71,7 @@ test("official Stripe declined card and checkout cancellation remain unpaid", as
   expect(storedResult(attempt.paymentRecordId)).toEqual({ paid: false, orderPaid: false, webhooks: 0 });
   await page.getByRole("link", { name: /Back to/ }).click();
   await expect(page).toHaveURL(/payment=stripe_cancelled/);
-  await expect(page.getByText(/Stripe payment was cancelled/)).toBeVisible();
+  await expect(page.getByText(/Stripe checkout was closed/)).toBeVisible();
   expect(storedResult(attempt.paymentRecordId).paid).toBe(false);
 });
 

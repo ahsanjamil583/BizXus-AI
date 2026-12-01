@@ -76,7 +76,6 @@ class DuplicateItemTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(item_service, "get_database", return_value=db), \
              patch.object(item_service, "_ensure_item_access", AsyncMock(return_value=ObjectId())), \
-             patch.object(item_service, "ensure_tenant_module_usage_available", AsyncMock()), \
              patch.object(item_service, "_validate_item_payload", AsyncMock(return_value=validated)), \
              patch.object(item_service, "_stock_dict", return_value={}), \
              patch.object(item_service, "_image_dicts", return_value=[]), \

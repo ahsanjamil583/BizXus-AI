@@ -14,7 +14,7 @@ from fastapi import HTTPException, status
 from app.core.config import settings
 from app.integrations.payments import gateways, providers
 from app.integrations.payments.provider_base import FLOW_OTP, FLOW_REDIRECT, PaymentContext, PaymentProviderError
-from app.core.module_guard import ensure_tenant_module_enabled
+from app.core.module_guard import ensure_tenant_module_enabled, is_tenant_module_enabled
 from app.core.object_ids import parse_object_id, serialize_document
 from app.core.private_uploads import payment_record_view
 from app.core.permissions import get_owned_tenant_or_403
@@ -283,11 +283,14 @@ async def get_customer_payment_options_for_tenant(tenant_oid: ObjectId, *, allow
     ``allow_otp`` is False for anonymous checkouts (the public website), where there is
     no account to email a code to. See :func:`_wallet_method_code`.
     """
+    if not await is_tenant_module_enabled(tenant_oid, "payments"):
+        return serialize_customer_payment_options({"codEnabled": False}, allow_otp=allow_otp)
     db = get_database()
     settings = await db.payment_settings.find_one({"tenantId": tenant_oid})
     if not settings:
-        settings = _default_settings(tenant_oid)
-        settings["_id"] = (await db.payment_settings.insert_one(settings)).inserted_id
+        defaults = _default_settings(tenant_oid)
+        await db.payment_settings.update_one({"tenantId": tenant_oid}, {"$setOnInsert": defaults}, upsert=True)
+        settings = await db.payment_settings.find_one({"tenantId": tenant_oid}) or defaults
     return serialize_customer_payment_options(settings, allow_otp=allow_otp)
 
 
@@ -680,8 +683,8 @@ async def update_payment_settings(tenant_id: str, payload, user: dict) -> dict:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Enable manual payment before setting it as default.")
     if default_method == "stripe_test" and not update["stripeEnabled"]:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Enable Stripe test card before setting it as default.")
-    if update["stripeEnabled"] and not settings.stripe_secret_key:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Stripe is not configured. Add STRIPE_SECRET_KEY to .env before enabling Stripe payments.")
+    if update["stripeEnabled"] and not settings.stripe_test_ready:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Configure valid Stripe test keys before enabling Stripe payments.")
 
     await db.payment_settings.update_one(
         {"tenantId": tenant_oid},
@@ -1523,9 +1526,9 @@ async def sync_customer_stripe_checkout_session(order_id: str, session_id: str, 
     return await sync_order(order, session_id)
 
 
-async def sync_public_stripe_checkout_session(slug: str, transaction_id: str, session_id: str) -> dict[str, Any]:
+async def sync_public_stripe_checkout_session(slug: str, transaction_id: str, session_id: str, order_access_token: str = "") -> dict[str, Any]:
     from app.services.stripe_checkout_service import authorize, sync_order
-    order = await authorize(transaction_id, slug=slug, session_id=session_id)
+    order = await authorize(transaction_id, slug=slug, session_id=session_id, access_token=order_access_token)
     return await sync_order(order, session_id)
 
 

@@ -175,17 +175,21 @@ export function buildWebsiteTheme(websiteSettings = {}) {
   };
 }
 
-export function buildBusinessHighlights(business, items = []) {
-  const bookableCount = items.filter((item) => item.isBookable || item.itemType === "service" || item.itemType === "bookable").length;
-  const catalogCount = items.filter((item) => item.isSellable).length;
-  const bundleCount = items.filter((item) => item.bundleComponents?.length).length;
-  const city = business?.address?.city || "Online";
+export function getStorefrontItemKind(item) {
+  if (item.itemType === "service" || item.itemType === "bookable") return "services";
+  return item.itemType === "package" ? "bundles" : "products";
+}
+
+export function buildBusinessHighlights(business) {
+  const counts = business?.catalogCounts;
   return [
-    { label: "Location", value: city },
-    { label: "Offers", value: String(items.length || 0) },
-    { label: "Services", value: String(bookableCount) },
-    { label: "Bundles", value: String(bundleCount) },
-    { label: "Products", value: String(catalogCount) },
+    { label: "Location", value: business?.address?.city || "Online" },
+    ...(counts ? [
+      { label: "Offers", value: String(counts.total) },
+      { label: "Services", value: String(counts.services) },
+      { label: "Bundles", value: String(counts.bundles) },
+      { label: "Products", value: String(counts.products) },
+    ] : []),
   ];
 }
 

@@ -28,7 +28,10 @@ import { AnimatePresence, motion } from "framer-motion";
 import { BusinessSetupRequired, OWNER_IMAGES } from "../dashboard/ownerUi.jsx";
 
 import { useModules } from "../../context/ModuleContext.jsx";
+import { useSetupNavigation, useBusinessSetup } from "../../context/BusinessSetupContext.jsx";
 import { useTenant } from "../../context/TenantContext.jsx";
+import { CustomFieldValues } from "../../components/dynamic/CustomFieldValues.jsx";
+import { DynamicForm } from "../../components/dynamic/DynamicForm.jsx";
 import { getCustomFields } from "../../services/customFieldApi.js";
 import {
   createItem,
@@ -81,12 +84,23 @@ const emptyVariant = {
 
 export function ItemsPage() {
   const { selectedTenant } = useTenant();
+  return <TenantItemsPage key={selectedTenant?.id} selectedTenant={selectedTenant} />;
+}
+
+function TenantItemsPage({ selectedTenant }) {
+  const setup = useSetupNavigation("catalog");
+  const setupStatus = useBusinessSetup()?.data;
   const { hasModule, isLoadingModules } = useModules();
   const itemsModuleEnabled = hasModule("items");
 
   const [items, setItems] = useState([]);
   const [categories, setCategories] = useState([]);
   const [fields, setFields] = useState([]);
+  const [fieldsLoading, setFieldsLoading] = useState(true);
+  const [fieldsError, setFieldsError] = useState("");
+  const [fieldsRequest, setFieldsRequest] = useState(0);
+  const editableFields = fields.filter((field) => field.showInForm !== false);
+  const tableFields = fields.filter((field) => field.showInTable);
   const [meta, setMeta] = useState({});
   const [form, setForm] = useState(emptyItemForm);
   const [categoryForm, setCategoryForm] = useState({ name: "", description: "" });
@@ -131,11 +145,26 @@ export function ItemsPage() {
     if (selectedTenant?.id && itemsModuleEnabled) {
       refreshItems();
       refreshCategories();
-      getCustomFields(selectedTenant.id, { moduleCode: "items", entityType: "item" })
-        .then((data) => setFields(data.filter((field) => field.isActive)))
-        .catch(() => setFields([]));
     }
   }, [selectedTenant?.id, itemsModuleEnabled, statusFilter, typeFilter, categoryFilter]);
+
+  useEffect(() => {
+    if (!selectedTenant?.id || !itemsModuleEnabled) return;
+    let current = true;
+    setFieldsLoading(true);
+    setFieldsError("");
+    getCustomFields(selectedTenant.id, { moduleCode: "items", entityType: "item" })
+      .then((data) => {
+        if (current) setFields(data.filter((field) => field.isActive !== false));
+      })
+      .catch(() => {
+        if (current) setFieldsError("Could not load custom fields.");
+      })
+      .finally(() => {
+        if (current) setFieldsLoading(false);
+      });
+    return () => { current = false; };
+  }, [selectedTenant?.id, itemsModuleEnabled, fieldsRequest]);
 
   async function refreshItems(nextSearch = search) {
     if (!selectedTenant?.id) return;
@@ -177,7 +206,13 @@ export function ItemsPage() {
   }
 
   function updateForm(key, value) {
-    setForm((current) => ({ ...current, [key]: value }));
+    setForm((current) => ({
+      ...current,
+      ...(setup.guided && key === "itemType" && !editingItem
+        ? { isSellable: value !== "service", isBookable: value === "service", isStockTracked: value !== "service" }
+        : {}),
+      [key]: value,
+    }));
   }
 
   function resetForm() {
@@ -190,6 +225,14 @@ export function ItemsPage() {
     setImagePreview(null);
     setItemModalOpen(false);
     setFormTab("basic");
+  }
+
+  function openNewItem() {
+    resetForm();
+    if (setup.guided && setupStatus?.offeringType === "service") {
+      setForm({ ...emptyItemForm, itemType: "service", isSellable: false, isBookable: true, isStockTracked: false });
+    }
+    setItemModalOpen(true);
   }
 
   async function handleEditItem(item) {
@@ -264,6 +307,8 @@ export function ItemsPage() {
 
   async function submitItem(event) {
     event.preventDefault();
+    if (fieldsLoading || fieldsError || isSaving) return;
+    const shouldContinue = setup.showContinue && event.nativeEvent.submitter?.value === "continue";
     setServerError("");
     setServerMessage("");
     setCustomErrors([]);
@@ -306,7 +351,7 @@ export function ItemsPage() {
           optionValues: parseOptionValues(v.optionValuesText),
         })),
       tags: form.tagsText.split(",").map((t) => t.trim()).filter(Boolean),
-      customFields: customValues,
+      customFields: Object.fromEntries(editableFields.filter(({ key }) => Object.hasOwn(customValues, key)).map(({ key }) => [key, customValues[key]])),
     };
 
     try {
@@ -319,10 +364,12 @@ export function ItemsPage() {
       setServerMessage(editingItem ? "Product updated successfully." : "Product created successfully.");
       setTimeout(() => setServerMessage(""), 3500);
       resetForm();
+      if (shouldContinue) setServerError(await setup.advance(selectedTenant));
       await refreshItems();
     } catch (error) {
       const detail = error.response?.data?.detail;
-      if (Array.isArray(detail)) {
+      if (Array.isArray(detail) && detail.some((entry) => entry.key)) {
+        setFormTab("basic");
         setCustomErrors(detail);
         setServerError("Please fix validation errors.");
       } else {
@@ -427,7 +474,7 @@ export function ItemsPage() {
         <Boxes className="mx-auto h-12 w-12 text-muted" />
         <h2 className="mt-4 text-xl font-extrabold text-ink">Products Module Disabled</h2>
         <p className="mt-1 text-sm text-muted">Enable the Products & Catalog module in feature settings.</p>
-        <Link to="/dashboard/modules" className="mt-4 inline-flex rounded-xl bg-brand px-5 py-2.5 text-sm font-bold text-white">
+        <Link to={setup.guided ? "/dashboard/modules?setup=catalog" : "/dashboard/modules"} className="mt-4 inline-flex rounded-xl bg-brand px-5 py-2.5 text-sm font-bold text-white">
           Enable Feature
         </Link>
       </div>
@@ -505,10 +552,7 @@ export function ItemsPage() {
               whileHover={{ scale: 1.03 }}
               whileTap={{ scale: 0.97 }}
               type="button"
-              onClick={() => {
-                resetForm();
-                setItemModalOpen(true);
-              }}
+              onClick={openNewItem}
               className="inline-flex items-center gap-2 rounded-xl bg-white px-5 py-3 text-xs sm:text-sm font-extrabold text-slate-900 shadow-lg hover:bg-slate-100 transition"
             >
               <Plus size={16} /> Add Product / Service
@@ -526,7 +570,7 @@ export function ItemsPage() {
             </motion.button>
 
             <Link
-              to="/dashboard/items/import"
+              to={setup.guided ? "/dashboard/items/import?setup=catalog" : "/dashboard/items/import"}
               className="inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-4 py-3 text-xs sm:text-sm font-bold text-white backdrop-blur hover:bg-white/20 transition"
             >
               <FileUp size={15} />
@@ -729,10 +773,7 @@ export function ItemsPage() {
           </p>
           <button
             type="button"
-            onClick={() => {
-              resetForm();
-              setItemModalOpen(true);
-            }}
+            onClick={openNewItem}
             className="mt-4 inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2 text-xs font-bold text-white shadow-sm"
           >
             <Plus size={15} /> Add Product Now
@@ -775,6 +816,7 @@ export function ItemsPage() {
                           </div>
                           <div className="min-w-0">
                             <div className="font-bold text-ink truncate">{item.name}</div>
+                            <CustomFieldValues compact entries={tableFields.map((field) => ({ ...field, value: item.customFields?.[field.key] }))} />
                             {item.sku ? <div className="text-[11px] text-muted">SKU: {item.sku}</div> : null}
                           </div>
                         </div>
@@ -863,6 +905,7 @@ export function ItemsPage() {
 
                     <div className="min-w-0 flex-1">
                       <h3 className="truncate text-sm font-bold text-ink" title={item.name}>{item.name}</h3>
+                      <CustomFieldValues compact entries={tableFields.map((field) => ({ ...field, value: item.customFields?.[field.key] }))} />
                       <div className="flex items-center gap-1.5 mt-1">
                         <span className="rounded-md bg-surface px-1.5 py-0.5 text-[10px] font-bold text-muted border border-line truncate max-w-[120px]">
                           {categoryName}
@@ -1087,6 +1130,19 @@ export function ItemsPage() {
                         className="mt-1 w-full rounded-xl border border-line p-2.5 text-xs font-medium text-ink outline-none focus:border-brand"
                       />
                     </div>
+                    {fieldsLoading ? <p className="text-sm text-muted">Loading custom fields…</p> : null}
+                    {fieldsError ? (
+                      <div className="flex items-center gap-3 text-sm text-red-700" role="alert">
+                        {fieldsError}
+                        <button type="button" className="font-semibold underline" onClick={() => setFieldsRequest((current) => current + 1)}>Try again</button>
+                      </div>
+                    ) : null}
+                    {!fieldsLoading && !fieldsError && editableFields.length > 0 ? (
+                      <section className="space-y-3 border-t border-line pt-4">
+                        <h3 className="text-sm font-bold text-ink">Custom fields</h3>
+                        <DynamicForm fields={editableFields} values={customValues} onChange={setCustomValues} errors={customErrors} />
+                      </section>
+                    ) : null}
                   </div>
                 )}
 
@@ -1256,11 +1312,17 @@ export function ItemsPage() {
 
                     <button
                       type="submit"
-                      disabled={isSaving}
+                      disabled={isSaving || fieldsLoading || Boolean(fieldsError)}
                       className="rounded-xl bg-brand px-5 py-2 text-xs font-bold text-white shadow-sm hover:bg-brand-hover disabled:opacity-50"
                     >
-                      {isSaving ? "Saving..." : editingItem ? "Update Product" : "Save & List Product"}
+                      {isSaving ? "Saving..." : editingItem ? "Save Changes" : form.itemType === "service" ? "Save & List Service" : "Save & List Product"}
                     </button>
+                    {setup.showContinue && (
+                      <button type="submit" value="continue" disabled={isSaving || fieldsLoading || Boolean(fieldsError)}
+                        className="rounded-xl bg-brand px-4 py-2 text-xs font-bold text-white disabled:opacity-50">
+                        Save &amp; Continue
+                      </button>
+                    )}
                   </div>
                 </div>
               </form>

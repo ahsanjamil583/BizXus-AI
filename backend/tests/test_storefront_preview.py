@@ -88,6 +88,200 @@ class StorefrontPreviewTests(unittest.IsolatedAsyncioTestCase):
         for inaccessible in self.fixtures["items"][2:]:
             self.assertEqual((await self.http.get(self.base + f"/items/{inaccessible['_id']}", headers=self.headers("admin"))).status_code, 404)
 
+    async def test_product_custom_fields_survive_disabling_and_respect_public_visibility(self):
+        tenant_id = self.tenant["_id"]
+        item_id = self.fixtures["items"][0]["_id"]
+        await self.db.tenants.update_one({"_id": tenant_id}, {"$set": {"status": "active", "websiteStatus": "published"}})
+        headers = self.headers("owner")
+        fields_url = f"/api/v1/tenants/{tenant_id}/custom-fields"
+        item_url = f"/api/v1/tenants/{tenant_id}/items/{item_id}"
+        fields = {"moduleCode": "items", "entityType": "item"}
+        public_field = await self.http.post(fields_url, headers=headers, json={
+            **fields, "key": "recyclable", "label": "Recyclable", "type": "boolean", "required": True, "isPublic": True,
+        })
+        self.assertEqual(public_field.status_code, 200, public_field.text)
+        field_url = f"{fields_url}/{public_field.json()['data']['id']}"
+        private_field = await self.http.post(fields_url, headers=headers, json={
+            **fields, "key": "warehouse", "label": "Warehouse", "type": "text", "showInTable": True,
+        })
+        self.assertEqual(private_field.status_code, 200, private_field.text)
+        wrong_scope = await self.http.post(fields_url, headers=headers, json={
+            **fields, "entityType": "transaction", "key": "wrong_scope", "label": "Wrong scope", "type": "text",
+        })
+        self.assertEqual(wrong_scope.status_code, 422)
+        await self.db.custom_field_definitions.insert_one({
+            "tenantId": self.fixtures["otherTenant"]["_id"], **fields, "key": "warehouse", "label": "Public elsewhere",
+            "type": "text", "isActive": True, "isPublic": True,
+        })
+        with patch("app.services.item_service.index_item_for_rag"):
+            saved = await self.http.put(item_url, headers=headers, json={
+                "customFields": {"recyclable": False, "warehouse": "Private bin 9"},
+            })
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertIs(saved.json()["data"]["customFields"]["recyclable"], False)
+            self.assertEqual((await self.http.delete(field_url, headers=headers)).status_code, 200)
+            response = await self.http.put(item_url, headers=headers, json={"customFields": {"warehouse": "Private bin 12"}})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertIs(response.json()["data"]["customFields"]["recyclable"], False)
+        public_detail = f"{self.public}/items/{item_id}"
+        disabled = await self.http.get(public_detail)
+        self.assertEqual(disabled.status_code, 200, disabled.text)
+        self.assertFalse(disabled.json()["data"].get("customFieldDetails"))
+        self.assertNotIn("Private bin", disabled.text)
+        denied = await self.http.put(field_url, headers=self.headers("other"), json={"isActive": True})
+        self.assertIn(denied.status_code, (403, 404), denied.text)
+        enabled = await self.http.put(field_url, headers=headers, json={"isActive": True})
+        self.assertEqual(enabled.status_code, 200, enabled.text)
+        self.assertTrue(enabled.json()["data"]["isActive"])
+        for path, auth in (
+            (public_detail, {}),
+            (f"{self.base}/items/{item_id}", headers),
+            (f"/api/v1/customer/businesses/preview-shop/items/{item_id}", self.headers("customer")),
+        ):
+            response = await self.http.get(path, headers=auth)
+            self.assertEqual(response.status_code, 200, response.text)
+            item = response.json()["data"]
+            self.assertEqual(item["customFieldDetails"], [{"key": "recyclable", "label": "Recyclable", "value": False}])
+            self.assertNotIn("customFields", item)
+            self.assertNotIn("Private bin", response.text)
+
+    async def test_customer_product_detail_projects_saved_catalog_information_without_private_fields(self):
+        tenant_id = self.tenant["_id"]
+        product_id, component_id, archived_id, foreign_id = (row["_id"] for row in self.fixtures["items"])
+        await self.db.tenants.update_one({"_id": tenant_id}, {"$set": {"status": "active", "websiteStatus": "published"}})
+        category = (await self.db.item_categories.insert_one({
+            "tenantId": tenant_id, "name": "Starter Kits", "isActive": True,
+        })).inserted_id
+        await self.db.items.update_one({"_id": product_id}, {"$set": {
+            "categoryId": str(category), "itemType": "package", "sku": "KIT-001", "unit": "piece",
+            "tags": ["starter"], "images": [{"url": "/uploads/kit.jpg", "fileId": "internal-file-id"}],
+            "variants": [{"name": "Small", "sku": "KIT-S", "price": 100, "compareAtPrice": 125,
+                          "optionValues": {"Size": "Small"}, "stockQuantity": 4, "reservedQuantity": 1,
+                          "costPrice": 12, "isActive": True}],
+            "bundleComponents": [
+                {"itemId": component_id, "quantity": 2, "itemName": "Old name", "notes": "Private notes"},
+                {"itemId": archived_id, "quantity": 1, "itemName": "Archived item"},
+                {"itemId": foreign_id, "quantity": 1, "itemName": "Foreign item"},
+            ],
+        }})
+        response = await self.http.get(
+            f"/api/v1/customer/businesses/preview-shop/items/{product_id}", headers=self.headers("customer"),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        product = response.json()["data"]
+        self.assertEqual(product["categoryName"], "Starter Kits")
+        self.assertEqual(product["sku"], "KIT-001")
+        self.assertEqual(product["unit"], "piece")
+        self.assertEqual(product["tags"], ["starter"])
+        self.assertEqual(product["images"], [{"url": "/uploads/kit.jpg"}])
+        self.assertEqual(product["variants"], [{"name": "Small", "sku": "KIT-S", "price": 100, "compareAtPrice": 125,
+                                               "optionValues": {"Size": "Small"}, "isActive": True, "stockStatus": "low_stock"}])
+        self.assertEqual(product["bundleComponents"], [{
+            "itemId": str(component_id), "itemName": "Preview Consultation", "quantity": 2, "isOptional": False,
+        }])
+        for private in ("costPrice", "supplierNotes", "Private notes", "Archived item", "Foreign item", "reservedQuantity"):
+            self.assertNotIn(private, response.text)
+
+    async def test_storefront_counts_all_visible_offers_and_keeps_services_and_bundles_distinct(self):
+        tenant_id = self.tenant["_id"]
+        await self.db.tenants.update_one({"_id": tenant_id}, {"$set": {"status": "active", "websiteStatus": "published"}})
+        await self.db.items.insert_many([
+            {"tenantId": tenant_id, "name": f"Public product {i}", "itemType": "product", "status": "active", "isSellable": True}
+            for i in range(10)
+        ] + [
+            {"tenantId": tenant_id, "name": "Public package", "itemType": "package", "status": "active",
+             "isSellable": True, "isBookable": True, "bundleComponents": []},
+            {"tenantId": tenant_id, "name": "Internal service", "itemType": "service", "status": "active",
+             "isBookable": False, "isSellable": False},
+            {"tenantId": tenant_id, "name": "Archived package", "itemType": "package", "status": "archived", "isSellable": True},
+        ])
+        for url, headers in ((self.public, {}), (self.base, self.headers("owner"))):
+            with self.subTest(url=url):
+                response = await self.http.get(url, headers=headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["data"]["catalogCounts"], {
+                    "total": 13, "services": 1, "bundles": 1, "products": 11, "bookable": 2,
+                })
+                services = await self.http.get(url + "/items", headers=headers, params={"group": "services", "limit": 1})
+                self.assertEqual(services.status_code, 200, services.text)
+                self.assertEqual([item["name"] for item in services.json()["data"]], ["Preview Consultation"])
+                merchandise = await self.http.get(url + "/items", headers=headers, params={"group": "merchandise", "limit": 1})
+                self.assertEqual(merchandise.status_code, 200, merchandise.text)
+                self.assertEqual(merchandise.json()["meta"]["total"], 12)
+                self.assertEqual(len(merchandise.json()["data"]), 1)
+
+    async def test_customer_can_browse_marketplace_catalog_and_a_business_catalog(self):
+        tenant_id = self.tenant["_id"]
+        product_id = self.fixtures["items"][0]["_id"]
+        await self.db.tenants.update_one({"_id": tenant_id}, {"$set": {"status": "active", "websiteStatus": "published"}})
+        await self.db.custom_field_definitions.insert_many([
+            {"tenantId": tenant_id, "moduleCode": "items", "entityType": "item", "key": "finish",
+             "label": "Finish", "type": "text", "isActive": True, "isPublic": True},
+            {"tenantId": tenant_id, "moduleCode": "items", "entityType": "item", "key": "internal_bin",
+             "label": "Bin", "type": "text", "isActive": True},
+        ])
+        await self.db.items.update_one({"_id": product_id}, {"$set": {
+            "customFields": {"finish": "Matte", "internal_bin": "Private storage location"},
+        }})
+        headers = self.headers("customer")
+
+        marketplace = await self.http.get("/api/v1/customer/marketplace/items", headers=headers)
+        self.assertEqual(marketplace.status_code, 200, marketplace.text)
+        catalog = marketplace.json()["data"]
+        self.assertEqual(catalog["pagination"]["total"], 2)
+        self.assertEqual({item["name"] for item in catalog["items"]}, {"Preview Widget", "Preview Consultation"})
+        self.assertEqual(set(catalog["facets"]["itemTypes"]), {"product", "service"})
+        self.assertNotIn("Private storage location", marketplace.text)
+
+        business = await self.http.get("/api/v1/customer/businesses/preview-shop/items", headers=headers, params={
+            "itemType": "product", "search": "Widget",
+        })
+        self.assertEqual(business.status_code, 200, business.text)
+        products = business.json()["data"]
+        self.assertEqual([item["id"] for item in products], [str(product_id)])
+        self.assertEqual(products[0]["customFieldDetails"], [{"key": "finish", "label": "Finish", "value": "Matte"}])
+        self.assertNotIn("Private storage location", business.text)
+
+    async def test_service_booking_displays_validates_and_stores_customer_answers(self):
+        tenant_id = self.tenant["_id"]
+        await self.db.tenants.update_one({"_id": tenant_id}, {"$set": {"status": "active", "websiteStatus": "published"}})
+        headers = self.headers("owner")
+        fields_url = f"/api/v1/tenants/{tenant_id}/custom-fields"
+        scope = {"moduleCode": "transactions", "entityType": "transaction", "required": True}
+        for field in (
+            {"key": "visit_type", "label": "Visit type", "type": "select", "options": ["Consultation", "Follow-up"]},
+            {"key": "first_visit", "label": "First visit", "type": "boolean"},
+            {"key": "room", "label": "Internal room", "type": "text", "showInForm": False},
+            {"key": "archived", "label": "Archived setting", "type": "text", "isActive": False},
+        ):
+            created = await self.http.post(fields_url, headers=headers, json={**scope, **field})
+            self.assertEqual(created.status_code, 200, created.text)
+        public = await self.http.get(self.public)
+        self.assertEqual(public.status_code, 200, public.text)
+        fields = public.json()["data"]["transactionCustomFields"]
+        self.assertEqual([field["key"] for field in fields], ["visit_type", "first_visit"])
+        self.assertEqual(fields[0]["options"], ["Consultation", "Follow-up"])
+        payload = {
+            "customerName": "Test Booker", "customerPhone": "+923001234567",
+            "transactionType": "booking_request",
+            "items": [{"itemId": str(self.fixtures["items"][1]["_id"])}], "fulfillment": {"type": "none"},
+        }
+        route = self.public + "/transactions"
+        missing = await self.http.post(route, json=payload)
+        self.assertEqual(missing.status_code, 422, missing.text)
+        self.assertEqual({entry["key"] for entry in missing.json()["detail"]}, {"visit_type", "first_visit"})
+        invalid = await self.http.post(route, json={**payload, "customFields": {"visit_type": "Unknown", "first_visit": False}})
+        self.assertEqual(invalid.status_code, 422, invalid.text)
+        self.assertEqual(await self.db.transactions.count_documents({}), 0)
+        with patch("app.services.public_website_service.notify_order_placed"):
+            response = await self.http.post(route, json={**payload, "customFields": {
+                "visit_type": "Follow-up", "first_visit": False, "room": "Injected", "archived": "Injected",
+            }})
+        self.assertEqual(response.status_code, 200, response.text)
+        stored = await self.db.transactions.find_one({"tenantId": tenant_id})
+        self.assertEqual(stored["transactionType"], "booking_request")
+        self.assertEqual(stored["customFields"], {"visit_type": "Follow-up", "first_visit": False})
+
     async def snapshot(self):
         return {name: await self.db[name].find({}).sort("_id", 1).to_list(length=None) for name in await self.db.list_collection_names()}
 

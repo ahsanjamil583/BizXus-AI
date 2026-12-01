@@ -3,23 +3,21 @@ from datetime import datetime, timedelta, timezone
 from bson import ObjectId
 from fastapi import HTTPException, status
 
+from app.core.feature_access import is_business_module, module_view
 from app.core.object_ids import parse_object_id, serialize_document
 from app.db.mongodb import get_database
 from app.services.auth_service import user_public
 from app.services.category_config_service import apply_category_default_custom_fields, build_tenant_category_hints
-from app.services.module_service import PLAN_ORDER
-from app.services.onboarding_service import LAUNCH_PROFILES, normalize_launch_profile
 from app.services.tenant_service import (
     _get_active_business_category,
     _merge_tenant_settings,
     _normalize_address,
     _normalize_contact,
     _normalize_website_settings,
-    _validate_plan_change,
+    _validate_tenant_publish_ready,
     build_business_formation_criteria,
 )
 
-PAID_PLAN_LABELS = {"growth": "AI Ordering", "scale": "Full Agent"}
 
 
 def _serialize_admin_user(user: dict, owned_tenant_count: int = 0) -> dict:
@@ -54,53 +52,6 @@ async def _build_tenant_relations(db, tenants: list[dict]) -> tuple[dict[str, di
     category_map = {str(category["_id"]): category for category in categories}
     module_count_map = {str(row["_id"]): int(row["count"]) for row in module_rows}
     return owner_map, category_map, module_count_map
-
-
-def _tenant_upgrade_requests(tenant: dict) -> list[dict]:
-    settings = tenant.get("settings") or {}
-    package_access = settings.get("packageAccess") or {}
-    rows = []
-    for plan_code, access in package_access.items():
-        if not isinstance(access, dict):
-            continue
-        status_value = str(access.get("status") or "locked").lower()
-        if status_value == "locked":
-            continue
-        profile_code = normalize_launch_profile(access.get("profileCode"))
-        profile = LAUNCH_PROFILES.get(profile_code) or {}
-        rows.append(
-            {
-                "planCode": plan_code,
-                "planName": PAID_PLAN_LABELS.get(plan_code, plan_code),
-                "profileCode": profile_code,
-                "profileName": profile.get("name") or PAID_PLAN_LABELS.get(plan_code, plan_code),
-                "status": status_value,
-                "requestedAt": access.get("requestedAt"),
-                "requestedBy": access.get("requestedBy"),
-                "paymentMode": access.get("paymentMode", ""),
-                "decidedAt": access.get("decidedAt"),
-                "decidedBy": access.get("decidedBy"),
-                "decisionNote": access.get("decisionNote", ""),
-            }
-        )
-    return sorted(rows, key=lambda row: row.get("requestedAt") or "", reverse=True)
-
-
-def _resolve_profile_modules(profile_modules: list[str], module_map: dict[str, dict]) -> list[str]:
-    resolved: list[str] = []
-
-    def add_with_dependencies(module_code: str) -> None:
-        module = module_map.get(module_code)
-        if not module:
-            return
-        for dependency in module.get("dependencies", []) or []:
-            add_with_dependencies(dependency)
-        if module_code not in resolved:
-            resolved.append(module_code)
-
-    for code in profile_modules:
-        add_with_dependencies(code)
-    return resolved
 
 
 async def list_admin_users() -> list[dict]:
@@ -148,96 +99,10 @@ async def list_admin_tenants() -> list[dict]:
         item["owner"] = _serialize_admin_user(owner) if owner else None
         item["businessCategory"] = serialize_document(category) if category else None
         item["enabledModuleCount"] = module_count_map.get(str(tenant["_id"]), len(tenant.get("enabledModuleCodes", [])))
-        item["upgradeRequests"] = _tenant_upgrade_requests(tenant)
-        item["pendingUpgradeCount"] = len([request for request in item["upgradeRequests"] if request["status"] == "pending_approval"])
         if tenant.get("websiteApprovalStatus") == "pending" or tenant.get("websiteStatus") == "pending_review":
             item["websiteApprovalCriteria"] = await build_business_formation_criteria(tenant)
         rows.append(item)
     return rows
-
-
-async def decide_admin_package_upgrade(tenant_id: str, plan_code: str, payload, current_user: dict) -> dict:
-    db = get_database()
-    tenant_oid = parse_object_id(tenant_id, "tenantId")
-    tenant = await db.tenants.find_one({"_id": tenant_oid})
-    if not tenant:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found.")
-
-    normalized_plan = str(plan_code or "").strip().lower()
-    if normalized_plan not in {"growth", "scale"}:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only paid package requests can be approved or rejected.")
-
-    settings = dict(tenant.get("settings") or {})
-    package_access = dict(settings.get("packageAccess") or {})
-    access = dict(package_access.get(normalized_plan) or {})
-    if not access or str(access.get("status") or "").lower() != "pending_approval":
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No pending upgrade request found for this package.")
-
-    now = datetime.now(timezone.utc)
-    decision_status = payload.status
-    access.update(
-        {
-            "status": decision_status,
-            "decidedAt": now.isoformat(),
-            "decidedBy": str(current_user.get("_id")),
-            "decisionNote": (payload.note or "").strip(),
-        }
-    )
-    package_access[normalized_plan] = access
-    settings["packageAccess"] = package_access
-    settings.setdefault("onboarding", {}).setdefault("phase28", {})
-    phase28 = settings["onboarding"]["phase28"]
-    phase28.update(
-        {
-            "targetPlan": normalized_plan,
-            "upgradeStatus": decision_status,
-            "upgradeDecidedAt": now.isoformat(),
-            "upgradeDecisionNote": access["decisionNote"],
-        }
-    )
-
-    enabled_codes = []
-    if decision_status == "approved":
-        profile_code = normalize_launch_profile(access.get("profileCode"))
-        profile = LAUNCH_PROFILES.get(profile_code) or {}
-        settings["planCode"] = normalized_plan
-        phase28.update({"profileCode": profile_code, "profileName": profile.get("name", PAID_PLAN_LABELS.get(normalized_plan, normalized_plan))})
-
-        modules = await db.modules.find({"isActive": True}).to_list(length=300)
-        module_map = {module["code"]: module for module in modules}
-        enabled_codes = _resolve_profile_modules(profile.get("modules") or [], module_map)
-        for code in enabled_codes:
-            await db.tenant_modules.update_one(
-                {"tenantId": tenant_oid, "moduleCode": code},
-                {
-                    "$set": {"status": "enabled", "updatedAt": now},
-                    "$setOnInsert": {"config": {}, "enabledBy": current_user.get("_id"), "enabledAt": now},
-                },
-                upsert=True,
-            )
-
-    update_doc = {"settings": settings, "updatedAt": now}
-    tenant_update = {"$set": update_doc}
-    if enabled_codes:
-        tenant_update["$addToSet"] = {"enabledModuleCodes": {"$each": enabled_codes}}
-    await db.tenants.update_one({"_id": tenant_oid}, tenant_update)
-    await db.audit_logs.insert_one(
-        {
-            "action": "tenant_package_upgrade_decided",
-            "actorUserId": current_user.get("_id"),
-            "tenantId": tenant_oid,
-            "metadata": {
-                "planCode": normalized_plan,
-                "status": decision_status,
-                "enabledModules": enabled_codes,
-                "note": access["decisionNote"],
-            },
-            "createdAt": now,
-        }
-    )
-
-    refreshed = await list_admin_tenants()
-    return next((item for item in refreshed if item["id"] == tenant_id), serialize_document(await db.tenants.find_one({"_id": tenant_oid})))
 
 
 async def decide_admin_website_request(tenant_id: str, payload, current_user: dict) -> dict:
@@ -314,8 +179,8 @@ async def update_admin_tenant(tenant_id: str, payload) -> dict:
         update["businessCategoryId"] = category["_id"] if category else None
 
     merged_snapshot = {**existing, **update}
-    update["settings"] = _merge_tenant_settings(existing.get("settings"), update.get("settings"), merged_snapshot)
-    await _validate_plan_change(existing, update["settings"])
+    incoming_settings = {key: value for key, value in (update.get("settings") or {}).items() if key not in {"planCode", "packageAccess"}}
+    update["settings"] = _merge_tenant_settings(existing.get("settings"), incoming_settings, merged_snapshot)
 
     if category:
         update["settings"]["categoryHints"] = build_tenant_category_hints(category)
@@ -326,6 +191,9 @@ async def update_admin_tenant(tenant_id: str, payload) -> dict:
     elif "websiteSettings" in update:
         update["websiteSettings"] = _normalize_website_settings(update["websiteSettings"], update.get("name") or existing.get("name", "Business"))
 
+    if update.get("websiteStatus") == "published" and existing.get("websiteStatus") != "published":
+        await _validate_tenant_publish_ready({**existing, **update})
+
     await db.tenants.update_one({"_id": tenant_oid}, {"$set": update})
     if category:
         await apply_category_default_custom_fields(tenant_oid, category)
@@ -335,15 +203,26 @@ async def update_admin_tenant(tenant_id: str, payload) -> dict:
 
 async def list_admin_modules() -> list[dict]:
     db = get_database()
-    modules = await db.modules.find({}).sort("category", 1).sort("name", 1).to_list(length=500)
+    modules = await db.modules.find({}).sort([("category", 1), ("name", 1), ("code", 1)]).to_list(length=None)
+    business_codes = [module["code"] for module in modules if is_business_module(module)]
     usage = await db.tenant_modules.aggregate(
         [
-            {"$match": {"status": "enabled"}},
-            {"$group": {"_id": "$moduleCode", "enabledTenantCount": {"$addToSet": "$tenantId"}}},
+            {"$match": {"status": "enabled", "moduleCode": {"$in": business_codes}}},
+            {"$group": {"_id": {"code": "$moduleCode", "tenant": "$tenantId"}}},
+            {"$lookup": {"from": "tenants", "localField": "_id.tenant", "foreignField": "_id", "as": "business"}},
+            {"$match": {"business.0": {"$exists": True}}},
+            {"$group": {"_id": "$_id.code", "count": {"$sum": 1}}},
         ]
-    ).to_list(length=500)
-    usage_map = {row["_id"]: len(row.get("enabledTenantCount", [])) for row in usage}
-    return [{**serialize_document(module), "enabledTenantCount": usage_map.get(module["code"], 0)} for module in modules]
+    ).to_list(length=None)
+    usage_map = {row["_id"]: row["count"] for row in usage}
+    return [
+        {
+            **serialize_document(module_view(module)),
+            "businessFeature": is_business_module(module),
+            "enabledTenantCount": usage_map.get(module["code"], 0),
+        }
+        for module in modules
+    ]
 
 
 async def get_admin_payments() -> dict:
@@ -396,8 +275,6 @@ async def update_admin_module(module_code: str, payload) -> dict:
         "frontendRoutes",
         "apiPrefix",
         "aiTools",
-        "availability",
-        "usageLimits",
     ]:
         value = getattr(payload, key)
         if value is not None:
@@ -419,17 +296,6 @@ async def get_admin_overview() -> dict:
     active_categories = await db.business_categories.count_documents({"isActive": True})
     total_modules = await db.modules.count_documents({})
     active_modules = await db.modules.count_documents({"isActive": True})
-
-    plan_rows = await db.tenants.aggregate(
-        [
-            {"$group": {"_id": "$settings.planCode", "count": {"$sum": 1}}},
-        ]
-    ).to_list(length=20)
-    plan_breakdown = {plan_code: 0 for plan_code in PLAN_ORDER}
-    for row in plan_rows:
-        plan_code = str(row.get("_id") or "starter").lower()
-        if plan_code in plan_breakdown:
-            plan_breakdown[plan_code] = int(row["count"])
 
     category_rows = await db.tenants.aggregate(
         [
@@ -466,7 +332,6 @@ async def get_admin_overview() -> dict:
             "categories": {"total": total_categories, "active": active_categories},
             "modules": {"total": total_modules, "active": active_modules},
         },
-        "planBreakdown": plan_breakdown,
         "topCategories": [
             {
                 "id": str(row["_id"]),
@@ -487,14 +352,21 @@ async def get_admin_reports() -> dict:
 
     role_rows = await db.users.aggregate(
         [
-            {"$group": {"_id": "$globalRole", "count": {"$sum": 1}}},
-            {"$sort": {"count": -1}},
+            {"$group": {
+                "_id": {"$cond": [
+                    {"$eq": ["$globalRole", "platform_admin"]},
+                    "platform_admin",
+                    {"$ifNull": ["$accountType", "unknown"]},
+                ]},
+                "count": {"$sum": 1},
+            }},
+            {"$sort": {"count": -1, "_id": 1}},
         ]
     ).to_list(length=20)
     website_rows = await db.tenants.aggregate(
         [
-            {"$group": {"_id": "$websiteStatus", "count": {"$sum": 1}}},
-            {"$sort": {"count": -1}},
+            {"$group": {"_id": {"$ifNull": ["$websiteStatus", "unknown"]}, "count": {"$sum": 1}}},
+            {"$sort": {"count": -1, "_id": 1}},
         ]
     ).to_list(length=20)
     module_catalog = await list_admin_modules()

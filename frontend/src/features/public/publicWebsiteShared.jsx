@@ -9,8 +9,9 @@ import { getDefaultPaymentMethod } from "../../components/payments/paymentMethod
 import { WhatsAppAgentCta } from "../../components/whatsapp/WhatsAppAgentCta.jsx";
 import { createPublicStripeCheckout, createPublicTransaction, getPublicBusiness, getPublicItems, resolveUploadUrl } from "../../services/publicWebsiteApi.js";
 import { capitalize, formatTransactionLabel, formatTransactionSuccess, transactionTypeOptions } from "../../utils/transaction.js";
-import { buildBusinessHighlights, buildWebsiteTheme, getVisibleSections } from "../public-website/websiteBuilderConfig.js";
-import { getApiErrorMessage } from "../../services/apiError.js";
+import { buildBusinessHighlights, buildWebsiteTheme, getStorefrontItemKind, getVisibleSections } from "../public-website/websiteBuilderConfig.js";
+import { DynamicForm } from "../../components/dynamic/DynamicForm.jsx";
+import { getApiErrorMessage, getCustomFieldErrors } from "../../services/apiError.js";
 import { getPreviewBusiness, getPreviewItems } from "../../services/storefrontPreviewApi.js";
 import { isPublicStorefront, storefrontPath } from "../../utils/storefrontPaths.js";
 import { ReadOnlyPreviewNotice, useStorefrontPreview } from "./storefrontPreviewContext.jsx";
@@ -44,7 +45,7 @@ async function fetchStorefrontItems(tenantSlug, isPreview, params, allPages) {
   return result;
 }
 
-export function usePublicBusinessSite(tenantSlug, { limit = 12, allPages = false } = {}) {
+export function usePublicBusinessSite(tenantSlug, { limit = 12, allPages = false, featured = false } = {}) {
   const isPreview = useStorefrontPreview();
   const [business, setBusiness] = useState(null);
   const [items, setItems] = useState([]);
@@ -60,9 +61,14 @@ export function usePublicBusinessSite(tenantSlug, { limit = 12, allPages = false
       setItems([]);
       setMeta({});
       try {
+        const itemsRequest = featured
+          ? Promise.all(["merchandise", "services"].map((group) =>
+              fetchStorefrontItems(tenantSlug, isPreview, { page: 1, limit, group }, false)
+            )).then((results) => ({ items: results.flatMap((result) => result.items), meta: {} }))
+          : fetchStorefrontItems(tenantSlug, isPreview, { page: 1, limit }, allPages);
         const [businessData, itemData] = await Promise.all([
           (isPreview ? getPreviewBusiness : getPublicBusiness)(tenantSlug),
-          fetchStorefrontItems(tenantSlug, isPreview, { page: 1, limit }, allPages),
+          itemsRequest,
         ]);
         setBusiness(businessData);
         setItems(itemData.items);
@@ -75,7 +81,7 @@ export function usePublicBusinessSite(tenantSlug, { limit = 12, allPages = false
     }
 
     load();
-  }, [allPages, isPreview, limit, tenantSlug]);
+  }, [allPages, featured, isPreview, limit, tenantSlug]);
 
   async function loadItems(params = {}) {
     // This really does own the error state now. It did not before, so a failed search on
@@ -102,14 +108,22 @@ export function inferItemTransactionType(item) {
 export function buildPublicSiteModel(business, items) {
   const websiteSettings = business?.websiteSettings || {};
   const theme = buildWebsiteTheme(websiteSettings);
-  const highlights = buildBusinessHighlights(business, items);
+  const highlights = buildBusinessHighlights(business);
   const visibleSections = getVisibleSections(websiteSettings);
-  const services = items.filter((item) => inferItemTransactionType(item) === "booking_request");
-  const products = items.filter((item) => inferItemTransactionType(item) !== "booking_request");
-  const serviceLed = theme.templateCode === "service" || services.length > products.length;
-  const catalogLabel = serviceLed ? "Services" : theme.templateCode === "catalog" ? "Menu" : "Offers";
+  const services = items.filter((item) => getStorefrontItemKind(item) === "services");
+  const merchandise = items.filter((item) => getStorefrontItemKind(item) !== "services");
+  const counts = business?.catalogCounts;
+  const serviceCount = counts?.services ?? services.length;
+  const merchandiseCount = counts ? counts.products + counts.bundles : merchandise.length;
+  const serviceLed = serviceCount > 0 && (theme.templateCode === "service" || serviceCount > merchandiseCount);
+  const canBook = (counts?.bookable ?? items.filter((item) => inferItemTransactionType(item) === "booking_request").length) > 0;
+  const catalogLabel = serviceLed ? "Services" : theme.templateCode === "catalog" ? "Menu" :
+    counts?.products && !counts.bundles && !serviceCount ? "Products" : counts?.bundles && !counts.products && !serviceCount ? "Bundles" : "Offers";
+  const merchandiseLabel = counts?.products && counts?.bundles ? "Products and bundles" :
+    counts?.bundles ? "Bundles" : "Products";
   const catalogPath = storefrontPath(business, serviceLed ? "/services" : "/items");
-  const requestLabel = serviceLed ? "Book Now" : "Order Now";
+  const requestLabel = canBook && (serviceLed || counts?.bookable === counts?.total) ? "Book Now" :
+    serviceCount + merchandiseCount ? "Order Now" : "Send Request";
   const hero = websiteSettings.hero || {};
 
   return {
@@ -117,8 +131,10 @@ export function buildPublicSiteModel(business, items) {
     highlights,
     visibleSections,
     services,
-    products,
+    merchandise,
+    merchandiseLabel,
     serviceLed,
+    canBook,
     catalogLabel,
     catalogPath,
     requestLabel,
@@ -230,7 +246,25 @@ export function PublicUnavailableState({ title, error }) {
   );
 }
 
-export function HeroSection({ business, hero, primaryCtaLabel, primaryCtaLink, secondaryCtaLabel, secondaryCtaLink, serviceLed, showContact, theme }) {
+function homepageExcerpt(text) {
+  const limit = 160;
+  const normalized = text.trim().replace(/\s+/g, " ");
+  if (normalized.length <= limit) return normalized;
+  const wordBoundary = normalized.lastIndexOf(" ", limit);
+  const end = wordBoundary > 0 ? wordBoundary : limit;
+  return normalized.slice(0, end) + "…";
+}
+
+export function HeroSection({ business, hero, primaryCtaLabel, primaryCtaLink, secondaryCtaLabel, secondaryCtaLink, serviceLed, canBook, showContact, theme }) {
+  const generatedHeadline = business.name + " made easy to browse, book, and contact online.";
+  const headline = hero.headline && hero.headline !== generatedHeadline ? hero.headline :
+    canBook ? generatedHeadline : business.name + " made easy to browse and contact online.";
+  const generatedSubheadline = "Show your offers, answer common questions, and let customers take action from one polished page.";
+  const description = business.description?.trim() || "";
+  const customSubheadline = hero.subheadline?.trim();
+  const subheadline = customSubheadline && customSubheadline !== generatedSubheadline && customSubheadline !== description
+    ? homepageExcerpt(customSubheadline)
+    : canBook ? "Browse offers and request a booking online." : "Browse the catalog and contact the business for details.";
   return (
     <div className="border-b border-black/5">
       <div className="mx-auto grid max-w-6xl gap-8 px-5 py-12 lg:grid-cols-[1.1fr_0.9fr] lg:items-center">
@@ -239,10 +273,10 @@ export function HeroSection({ business, hero, primaryCtaLabel, primaryCtaLink, s
             {serviceLed ? "Service Website" : "Public Storefront"}
           </div>
           <h1 className="mt-5 max-w-4xl text-4xl font-semibold leading-tight text-ink md:text-5xl">
-            {hero.headline || `${business.name} made easy to browse, book, and contact online.`}
+            {headline}
           </h1>
           <p className="mt-5 max-w-3xl text-base leading-7 text-slate-600">
-            {hero.subheadline || business.description || "Explore offers, compare options, and take action from a clear business website built for modern browsing."}
+            {subheadline}
           </p>
           <div className="mt-6 flex flex-wrap gap-3">
             <Link className="rounded-full px-5 py-3 text-sm font-semibold text-white" style={{ backgroundColor: theme.accent }} to={primaryCtaLink}>
@@ -274,17 +308,20 @@ export function HeroSection({ business, hero, primaryCtaLabel, primaryCtaLink, s
           <div className="rounded-[28px] border border-black/5 bg-white/90 p-6 shadow-card">
             <div className="text-sm font-semibold uppercase tracking-[0.2em]" style={{ color: theme.accent }}>About</div>
             <div className="mt-4 text-2xl font-semibold text-ink">{business.name}</div>
-            <p className="mt-3 text-sm leading-6 text-slate-600">
-              {serviceLed
-                ? "Lead with trust, clarity, and fast booking or inquiry flows for service-minded customers."
-                : "Present your best items, bundles, and offers in a layout that feels curated rather than generic."}
-            </p>
+            {description ? <p className="mt-3 break-words text-sm leading-6 text-slate-600">{homepageExcerpt(description)}</p> : null}
+            <Link
+              className="mt-3 inline-block text-sm font-semibold underline underline-offset-4"
+              style={{ color: theme.accent }}
+              to={storefrontPath(business, "/about")}
+            >
+              {description ? "Read more" : "About this business"}
+            </Link>
           </div>
           <div className="rounded-[28px] border border-black/5 p-6 text-white shadow-card" style={{ backgroundColor: theme.secondary }}>
             <div className="text-sm uppercase tracking-[0.2em] text-white/70">Public Access</div>
-            <div className="mt-4 text-3xl font-semibold">{business.websiteStatus === "published" ? "Live now" : "Preview mode"}</div>
+            <div className="mt-4 text-3xl font-semibold">{business.previewMode ? "Preview mode" : "Live now"}</div>
             <div className="mt-3 text-sm leading-6 text-white/80">
-              Customers can move from discovery to action through structured pages built for your business category.
+              {business.previewMode ? "Preview the saved storefront." : "Browse the current public catalog."}
             </div>
           </div>
         </div>
@@ -343,7 +380,7 @@ export function CatalogSection({ items, meta, search, searchItems, setSearch, te
         <div>
           <div className="text-sm font-semibold uppercase tracking-[0.2em]" style={{ color: theme.accent }}>Browse</div>
           <h2 className="mt-1.5 text-2xl font-extrabold tracking-tight text-ink">{title}</h2>
-          <p className="mt-2 text-sm text-slate-600">{meta.total || 0} public offers available.</p>
+          {meta ? <p className="mt-2 text-sm text-slate-600">{meta.total} available</p> : null}
         </div>
         {showSearch ? (
           <form className="flex gap-2 rounded-full border border-black/10 bg-white/90 p-2 shadow-card" onSubmit={searchItems}>
@@ -382,10 +419,7 @@ export function ServiceSection({ items, tenantSlug, theme, rowBatch }) {
     <section className="space-y-5">
       <div>
         <div className="text-sm font-semibold uppercase tracking-[0.2em]" style={{ color: theme.accent }}>Services</div>
-        <h2 className="mt-1.5 text-2xl font-extrabold tracking-tight text-ink">Service-focused offers</h2>
-        <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">
-          Highlight duration, delivery mode, and booking-friendly offers for consultative or appointment-based businesses.
-        </p>
+        <h2 className="mt-1.5 text-2xl font-extrabold tracking-tight text-ink">Available services</h2>
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
         {(rowBatch ? visibleItems : items.slice(0, 6)).map((item) => (
@@ -395,14 +429,16 @@ export function ServiceSection({ items, tenantSlug, theme, rowBatch }) {
                 <div className="text-lg font-bold text-ink">{item.name}</div>
                 <div className="mt-2 text-sm text-slate-600">{item.description || "Service details available on the detail page."}</div>
               </div>
-              <div className="rounded-full px-3 py-1 text-xs font-semibold text-white" style={{ backgroundColor: theme.secondary }}>
-                {item.serviceDetails?.deliveryMode || "onsite"}
-              </div>
+              {item.serviceDetails?.deliveryMode ? (
+                <div className="rounded-full px-3 py-1 text-xs font-semibold text-white" style={{ backgroundColor: theme.secondary }}>
+                  {item.serviceDetails.deliveryMode.replaceAll("_", " ")}
+                </div>
+              ) : null}
             </div>
             <div className="mt-5 grid gap-3 md:grid-cols-3">
-              <ServiceMetric label="Duration" value={`${item.serviceDetails?.durationMinutes || 0} min`} />
-              <ServiceMetric label="Buffer" value={`${item.serviceDetails?.bufferMinutes || 0} min`} />
-              <ServiceMetric label="Starting at" value={`${item.currency} ${item.price}`} />
+              {item.serviceDetails?.durationMinutes > 0 ? <ServiceMetric label="Duration" value={item.serviceDetails.durationMinutes + " min"} /> : null}
+              {item.serviceDetails?.bufferMinutes > 0 ? <ServiceMetric label="Buffer" value={item.serviceDetails.bufferMinutes + " min"} /> : null}
+              <ServiceMetric label="Price" value={item.currency + " " + item.price} />
             </div>
           </Link>
         ))}
@@ -508,41 +544,69 @@ function ContactCard({ label, value, href = "" }) {
   );
 }
 
-export function PublicTransactionSection({ tenantSlug, business = {}, items, theme, headline, description }) {
+export function PublicTransactionSection(props) {
+  return <PublicTransactionForm key={props.tenantSlug} {...props} />;
+}
+
+function PublicTransactionForm({ tenantSlug, business = {}, items, preferBooking, theme, headline, description }) {
   const isPreview = useStorefrontPreview();
-  const [order, setOrder] = useState({ ...emptyPublicRequest, itemId: items[0]?.id || "", fulfillmentType: business.fulfillmentRules?.defaultType || "none" });
+  const [customValues, setCustomValues] = useState({});
+  const [customErrors, setCustomErrors] = useState([]);
+  const [order, setOrder] = useState({ ...emptyPublicRequest, fulfillmentType: business.fulfillmentRules?.defaultType || "none" });
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
   useEffect(() => {
-    setOrder((current) => ({ ...current, itemId: current.itemId || items[0]?.id || "" }));
-  }, [items]);
+    setOrder((current) => ({
+      ...current,
+      fulfillmentType: (business.fulfillmentRules?.allowedTypes || []).includes(current.fulfillmentType)
+        ? current.fulfillmentType
+        : (business.fulfillmentRules?.defaultType || "none"),
+    }));
+  }, [business.fulfillmentRules]);
 
   const selectedItem = items.find((item) => item.id === order.itemId);
-  const defaultRequestType = !selectedItem ? "inquiry" : inferItemTransactionType(selectedItem);
-  const activeRequestType = order.transactionType === "auto" ? defaultRequestType : order.transactionType;
+  const canBookSelectedItem = selectedItem && inferItemTransactionType(selectedItem) === "booking_request";
+  const defaultRequestType = selectedItem ? inferItemTransactionType(selectedItem) :
+    preferBooking ? "booking_request" : items.length ? "order" : "inquiry";
+  const requestType = order.transactionType;
+  const activeRequestType = requestType === "auto" ? defaultRequestType : requestType;
+  const itemRequired = activeRequestType !== "inquiry";
+  const itemError = itemRequired && !selectedItem ? "Select an item to continue." :
+    activeRequestType === "booking_request" && !canBookSelectedItem ? "Select a bookable service or item." : "";
+  const canPay = Boolean(selectedItem) && !itemError && ["order", "booking_request"].includes(activeRequestType);
+  const paymentMethod = canPay ? order.paymentMethod || getDefaultPaymentMethod(business.paymentOptions || {}) : null;
+
+  const transactionFields = business.transactionCustomFields || [];
 
   async function submitOrder(event) {
     event.preventDefault();
-    if (isPreview) return;
+    if (isPreview || itemError) return;
+    setCustomErrors([]);
     setMessage("");
     setError("");
+    const emailTrimmed = String(order.customerEmail || "").trim();
+    if (emailTrimmed && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrimmed)) {
+      setError("Enter a valid email address or leave email blank.");
+      return;
+    }
     try {
       const created = await createPublicTransaction(tenantSlug, {
         customerName: order.customerName,
         customerPhone: order.customerPhone,
-        customerEmail: order.customerEmail,
-        transactionType: order.transactionType,
-        paymentMethod: order.paymentMethod || getDefaultPaymentMethod(business.paymentOptions || {}),
+        customerEmail: emailTrimmed,
+        transactionType: requestType,
+        paymentMethod,
         // Clamped like the customer pages; the API caps a line at 99 and rejects 0.
-        items: order.itemId ? [{ itemId: order.itemId, quantity: Math.max(1, Math.min(99, Math.floor(Number(order.quantity) || 1))) }] : [],
+        items: selectedItem ? [{ itemId: selectedItem.id, quantity: Math.max(1, Math.min(99, Math.floor(Number(order.quantity) || 1))) }] : [],
         fulfillment: {
           type: order.fulfillmentType,
           address: { line1: order.addressLine1, city: order.city },
         },
         notes: order.notes,
+        customFields: customValues,
       });
-      if ((order.paymentMethod || getDefaultPaymentMethod(business.paymentOptions || {})) === "stripe_test") {
+      if (paymentMethod === "stripe_test") {
         setMessage("Opening Stripe Checkout...");
         const checkout = await createPublicStripeCheckout(tenantSlug, created.id, { orderAccessToken: created.paymentAccessToken });
         if (checkout.checkoutUrl) {
@@ -551,9 +615,12 @@ export function PublicTransactionSection({ tenantSlug, business = {}, items, the
         }
       }
       setMessage(formatTransactionSuccess({ ...created, transactionType: created.transactionType || activeRequestType }));
-      setOrder((current) => ({ ...emptyPublicRequest, itemId: current.itemId || items[0]?.id || "", fulfillmentType: business.fulfillmentRules?.defaultType || "none" }));
+      setCustomValues({});
+      setOrder({ ...emptyPublicRequest, fulfillmentType: business.fulfillmentRules?.defaultType || "none" });
     } catch (requestError) {
-      setError(getApiErrorMessage(requestError, "Unable to submit request."));
+      const fieldErrors = getCustomFieldErrors(requestError);
+      setCustomErrors(fieldErrors);
+      setError(fieldErrors.length ? "Check the highlighted fields." : getApiErrorMessage(requestError, "Unable to submit request."));
     }
   }
 
@@ -577,39 +644,49 @@ export function PublicTransactionSection({ tenantSlug, business = {}, items, the
           </div>
           <input className="form-input" placeholder="yourname@example.pk" value={order.customerEmail} onChange={(event) => setOrder((current) => ({ ...current, customerEmail: event.target.value }))} />
           <div className="grid gap-3 md:grid-cols-2">
-            <select className="form-input" value={order.transactionType} onChange={(event) => setOrder((current) => ({ ...current, transactionType: event.target.value }))}>
-              {transactionTypeOptions.map((option) => (
+            <select aria-label="Request type" className="form-input" value={requestType} onChange={(event) => setOrder((current) => ({ ...current, transactionType: event.target.value }))}>
+              {transactionTypeOptions.filter((option) => option.value !== "booking_request" || preferBooking || canBookSelectedItem || requestType === "booking_request").map((option) => (
                 <option key={option.value} value={option.value}>{option.label}</option>
               ))}
             </select>
-            <select className="form-input" value={order.itemId} onChange={(event) => setOrder((current) => ({ ...current, itemId: event.target.value }))}>
-              <option value="">No item selected</option>
+            <select aria-label="Item" aria-describedby={itemError ? "public-item-required" : undefined} required={itemRequired} className="form-input" value={order.itemId} onChange={(event) => setOrder((current) => ({ ...current, itemId: event.target.value }))}>
+              <option value="">{itemRequired ? "Select an item" : "No item selected"}</option>
               {items.map((item) => (
                 <option key={item.id} value={item.id}>{item.name} - {item.currency} {item.price}</option>
               ))}
             </select>
           </div>
-          <div className="grid gap-3 md:grid-cols-3">
+          <div className="grid gap-3 md:grid-cols-2">
             <input className="form-input" min="1" type="number" value={order.quantity} onChange={(event) => setOrder((current) => ({ ...current, quantity: event.target.value }))} />
             <select className="form-input" value={order.fulfillmentType} onChange={(event) => setOrder((current) => ({ ...current, fulfillmentType: event.target.value }))}>
-              {(business.fulfillmentRules?.allowedTypes || ["none", "pickup", "delivery"]).map((type) => <option key={type} value={type}>{type === "none" ? "No delivery / walk-in" : type === "pickup" ? "Pickup" : "Delivery"}</option>)}
-            </select>
-            <select className="form-input" value={order.city} onChange={(event) => setOrder((current) => ({ ...current, city: event.target.value }))}>
-              <option value="">Select city / city likhein</option>
-              {["Islamabad", "Rawalpindi", "Lahore", "Karachi", "Faisalabad", "Peshawar", "Quetta", "Multan", "Hyderabad"].map((city) => (
-                <option key={city} value={city}>{city}</option>
-              ))}
+              {(business.fulfillmentRules?.allowedTypes || ["none"]).map((type) => <option key={type} value={type}>{type === "none" ? "No delivery / walk-in" : type === "pickup" ? "Pickup" : "Delivery"}</option>)}
             </select>
           </div>
-          <input className="form-input" placeholder="Address / Mohalla, street, block" value={order.addressLine1} onChange={(event) => setOrder((current) => ({ ...current, addressLine1: event.target.value }))} />
-          <CustomerPaymentInstructions
-            compact
-            options={business.paymentOptions || {}}
-            selectedMethod={order.paymentMethod || getDefaultPaymentMethod(business.paymentOptions || {})}
-            onChange={(value) => setOrder((current) => ({ ...current, paymentMethod: value }))}
-          />
+          {order.fulfillmentType === "delivery" ? (
+            <div className="grid gap-3 md:grid-cols-2">
+              <select className="form-input" value={order.city} onChange={(event) => setOrder((current) => ({ ...current, city: event.target.value }))}>
+                <option value="">Select city / city likhein</option>
+                {["Islamabad", "Rawalpindi", "Lahore", "Karachi", "Faisalabad", "Peshawar", "Quetta", "Multan", "Hyderabad"].map((city) => (
+                  <option key={city} value={city}>{city}</option>
+                ))}
+              </select>
+              <input className="form-input" placeholder="Address / Mohalla, street, block" value={order.addressLine1} onChange={(event) => setOrder((current) => ({ ...current, addressLine1: event.target.value }))} />
+            </div>
+          ) : null}
+          {itemError ? <p id="public-item-required" className="text-sm text-muted">{itemError}</p> : null}
+          {canPay ? (
+            <CustomerPaymentInstructions
+              compact
+              options={business.paymentOptions || {}}
+              selectedMethod={paymentMethod}
+              onChange={(value) => setOrder((current) => ({ ...current, paymentMethod: value }))}
+            />
+          ) : null}
+          {transactionFields.length ? (
+            <DynamicForm fields={transactionFields} values={customValues} onChange={setCustomValues} errors={customErrors} columns="single" />
+          ) : null}
           <textarea className="form-input min-h-28" placeholder="Notes: delivery timing, landmark, ya short request" value={order.notes} onChange={(event) => setOrder((current) => ({ ...current, notes: event.target.value }))} />
-          <button className="rounded-full px-5 py-3 text-sm font-semibold text-white" style={{ backgroundColor: theme.accent }}>
+          <button disabled={Boolean(itemError)} className="rounded-full px-5 py-3 text-sm font-semibold text-white disabled:opacity-50" style={{ backgroundColor: theme.accent }}>
             Submit {capitalize(formatTransactionLabel(activeRequestType))}
           </button>
         </form>

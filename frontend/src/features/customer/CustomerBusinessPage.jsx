@@ -170,7 +170,7 @@ export function CustomerBusinessPage() {
               {business.enabledModuleCodes?.includes("ai_chat") ? (
                 <Link
                   className="ui-btn-primary"
-                  to={`/customer/businesses/${tenantSlug}/chat`}
+                  to={`/customer/businesses/${tenantSlug}/chat?scope=business`}
                 >
                   <Bot size={16} />
                   Ask about an order

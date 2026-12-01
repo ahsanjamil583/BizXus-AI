@@ -3,6 +3,7 @@ import logging
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
+from app.core.module_guard import is_tenant_module_enabled
 from app.db.mongodb import get_database
 from app.schemas.report_delivery_schema import ScheduledReportRunRequest
 from app.services.report_delivery_service import run_scheduled_report_delivery
@@ -23,7 +24,7 @@ async def run_due_reports():
             if not report_is_due(config, now):
                 continue
             tenant = await db.tenants.find_one({"_id": config["tenantId"], "status": "active"})
-            if not tenant:
+            if not tenant or not await is_tenant_module_enabled(tenant["_id"], "reports"):
                 continue
             owner = await db.users.find_one({"_id": tenant.get("ownerUserId"), "status": "active"})
             if not owner or owner.get("mustResetPassword"):

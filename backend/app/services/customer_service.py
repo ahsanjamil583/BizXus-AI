@@ -5,12 +5,12 @@ import re
 from bson import ObjectId
 from fastapi import HTTPException, status
 
-from app.core.module_guard import ensure_tenant_module_enabled, ensure_tenant_module_usage_available
+from app.core.module_guard import ensure_tenant_module_enabled
 from app.core.object_ids import parse_object_id, serialize_document
 from app.core.permissions import get_owned_tenant_or_403
 from app.db.mongodb import get_database
 from app.services.localization_service import normalize_optional_email, normalize_optional_pk_phone, normalize_optional_pk_phone_or_blank
-from app.services.custom_field_service import validate_custom_values
+from app.services.custom_field_service import validate_custom_values_for_tenant_oid
 from app.services.transaction_workflow_service import is_revenue_transaction
 
 logger = logging.getLogger(__name__)
@@ -105,10 +105,10 @@ def _decorate_customer(customer: dict) -> dict:
     return public
 
 
-async def _validate_customer_payload(tenant_id: str, payload, user: dict) -> dict:
+async def _validate_customer_payload(tenant_oid: ObjectId, payload, *, stored_fields: dict | None = None) -> dict:
     customer_type = getattr(payload, "type", None)
     customer_status = getattr(payload, "status", None)
-    custom_fields = getattr(payload, "customFields", None) or {}
+    custom_fields = {**(stored_fields or {}), **(payload.customFields or {})}
 
     if customer_type and customer_type not in ALLOWED_CUSTOMER_TYPES:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid customer type.")
@@ -116,7 +116,9 @@ async def _validate_customer_payload(tenant_id: str, payload, user: dict) -> dic
     if customer_status and customer_status not in ALLOWED_CUSTOMER_STATUSES:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid customer status.")
 
-    validation = await validate_custom_values(tenant_id, "customers", "customer", custom_fields, user)
+    validation = await validate_custom_values_for_tenant_oid(
+        tenant_oid, "customers", "customer", custom_fields, form_only=True,
+    )
     if not validation["valid"]:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=validation["errors"])
     return validation["values"]
@@ -125,8 +127,7 @@ async def _validate_customer_payload(tenant_id: str, payload, user: dict) -> dic
 async def create_customer(tenant_id: str, payload, user: dict) -> dict:
     db = get_database()
     tenant_oid = await _ensure_customer_access(tenant_id, user)
-    await ensure_tenant_module_usage_available(tenant_oid, "customers")
-    normalized_custom_fields = await _validate_customer_payload(tenant_id, payload, user)
+    normalized_custom_fields = await _validate_customer_payload(tenant_oid, payload)
     now = datetime.now(timezone.utc)
 
     customer_user_id = parse_object_id(payload.customerUserId, "customerUserId") if payload.customerUserId else None
@@ -260,10 +261,27 @@ async def update_customer(tenant_id: str, customer_id: str, payload, user: dict)
     if payload.customerUserId is not None:
         update["customerUserId"] = parse_object_id(payload.customerUserId, "customerUserId") if payload.customerUserId else None
 
+    update_operations: dict | list[dict] = {"$set": update}
     if payload.customFields is not None:
-        update["customFields"] = await _validate_customer_payload(tenant_id, payload, user)
+        existing_fields = existing.get("customFields")
+        stored_fields = existing_fields if isinstance(existing_fields, dict) else {}
+        validated_fields = await _validate_customer_payload(tenant_oid, payload, stored_fields=stored_fields)
+        field_updates = {
+            key: value for key, value in validated_fields.items()
+            if key in payload.customFields or key not in stored_fields
+        }
+        if field_updates:
+            # Patch current values in MongoDB so inactive, hidden, and unrelated fields
+            # survive editing. Normalize older records that don't contain a field map.
+            stored_object = {
+                "$cond": [{"$eq": [{"$type": "$customFields"}, "object"]}, "$customFields", {}],
+            }
+            update_operations = [{"$set": {
+                **{key: {"$literal": value} for key, value in update.items()},
+                "customFields": {"$mergeObjects": [stored_object, {"$literal": field_updates}]},
+            }}]
 
-    await db.customers.update_one({"_id": customer_oid, "tenantId": tenant_oid}, {"$set": update})
+    await db.customers.update_one({"_id": customer_oid, "tenantId": tenant_oid}, update_operations)
     return await get_customer(tenant_id, customer_id, user)
 
 
@@ -396,19 +414,6 @@ async def find_or_create_customer_from_transaction(
     existing = None
     if clauses:
         existing = await db.customers.find_one({**query, "$or": clauses})
-    if not existing:
-        # A new customer record counts against the plan, however it came to be created.
-        # Guarding only the manual route meant orders walked straight past the cap - the
-        # same shape as the bulk item import bypass.
-        from app.core.module_guard import ensure_tenant_module_usage_available
-
-        try:
-            await ensure_tenant_module_usage_available(tenant["_id"], "customers")
-        except HTTPException:
-            # An order must not fail because the business is at its customer limit; the
-            # owner is told through the module screens. Reuse of an existing record is
-            # unaffected because this only runs when there is none.
-            logger.warning("Tenant %s is at its customer limit; recording the order anyway.", tenant.get("_id"))
     if existing:
         update = {"updatedAt": datetime.now(timezone.utc)}
         merged_tags = normalize_customer_tags([*(existing.get("tags", []) or []), source_tag] if source_tag else existing.get("tags", []))

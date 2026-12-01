@@ -1,7 +1,7 @@
 import { Bell, Bot, LogOut, Receipt, ShoppingBag, ShoppingCart, Store, UserRound } from "lucide-react";
 import { Shell } from "./Shell.jsx";
-import { useState, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
+import { useMemo } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import { useCustomer } from "../../context/CustomerContext.jsx";
 import { logoutCustomer } from "../../services/customerAuthApi.js";
@@ -15,6 +15,7 @@ const CUSTOMER_IMAGES = [
 
 const navItems = [
   { to: "/customer/marketplace", label: "Browse Businesses", icon: Store, section: "Shop" },
+  { to: "/customer/chat", label: "AI Shopping Assistant", icon: Bot, section: "Shop" },
   { to: "/customer/cart", label: "Cart & Checkout", icon: ShoppingCart, section: "Shop" },
   { to: "/customer/orders", label: "Orders & Payments", icon: Receipt, section: "Track" },
   { to: "/customer/notifications", label: "Notifications", icon: Bell, section: "Track" },
@@ -30,7 +31,8 @@ const navSections = [
 export function CustomerLayout() {
   const navigate = useNavigate();
   const { customer, clearCustomerSession } = useCustomer();
-  const [sidebarPanel, setSidebarPanel] = useState(null);
+  const { pathname } = useLocation();
+  const chatWorkspace = /^\/customer\/(?:chat|businesses\/[^/]+\/chat)\/?$/.test(pathname);
 
   const bgImage = useMemo(() => {
     return CUSTOMER_IMAGES[Math.floor(Math.random() * CUSTOMER_IMAGES.length)];
@@ -78,9 +80,6 @@ export function CustomerLayout() {
     </button>
   );
 
-  // The page-supplied panel goes in asideExtra, which sits inside the rail's scrolling
-  // region. In asideFooter it sat below the scroll container, so a tall cart ran off the
-  // bottom of the screen with no way to reach it.
   return (
     <Shell
       theme="customer"
@@ -88,7 +87,8 @@ export function CustomerLayout() {
       subtitle="Marketplace, cart, and orders"
       navItems={navItems}
       navSections={navSections}
-      asideExtra={sidebarPanel}
+      fullHeightWorkspace={chatWorkspace}
+      hidePageHeader={chatWorkspace}
       asideFooter={asideFooter}
       headerActions={headerActions}
       showSearch={false}
@@ -99,7 +99,6 @@ export function CustomerLayout() {
         { label: "Checkout", icon: ShoppingCart },
         { label: "Track", icon: Receipt },
       ]}
-      outletContext={{ setCustomerSidebarPanel: setSidebarPanel }}
       backgroundImage={bgImage}
     />
   );

@@ -10,12 +10,12 @@ from openpyxl import load_workbook
 from pymongo.errors import DuplicateKeyError
 
 from app.core.config import settings
-from app.core.module_guard import ensure_tenant_module_enabled, ensure_tenant_module_usage_available
+from app.core.module_guard import ensure_tenant_module_enabled
 from app.core.object_ids import parse_object_id, serialize_document
 from app.core.permissions import get_owned_tenant_or_403
 from app.core.slug import slugify
 from app.db.mongodb import get_database
-from app.services.custom_field_service import validate_custom_values
+from app.services.custom_field_service import validate_custom_values, validate_custom_values_for_tenant_oid
 from app.services.rag_index_service import index_item_for_rag
 from app.services.storage_service import store_item_image
 from app.services.phase32_utils import normalize_excel_header
@@ -265,7 +265,14 @@ async def _resolve_bundle_component_ids(
     return [item_map[component_oid] for component_oid in component_ids]
 
 
-async def _validate_item_payload(tenant_id: str, tenant_oid: ObjectId, payload, user: dict, current_item_oid: ObjectId | None = None) -> dict:
+async def _validate_item_custom_fields(tenant_oid: ObjectId, values: dict) -> dict:
+    result = await validate_custom_values_for_tenant_oid(tenant_oid, "items", "item", values, form_only=True)
+    if not result["valid"]:
+        raise HTTPException(status_code=422, detail=result["errors"])
+    return result["values"]
+
+
+async def _validate_item_payload(tenant_oid: ObjectId, payload, current_item_oid: ObjectId | None = None) -> dict:
     item_type = getattr(payload, "itemType", None)
     item_status = getattr(payload, "status", None)
     unit = getattr(payload, "unit", None)
@@ -278,10 +285,6 @@ async def _validate_item_payload(tenant_id: str, tenant_oid: ObjectId, payload, 
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid item unit.")
 
     category_oid = await _ensure_category_exists(tenant_oid, getattr(payload, "categoryId", None))
-    custom_fields = getattr(payload, "customFields", None) or {}
-    validation = await validate_custom_values(tenant_id, "items", "item", custom_fields, user)
-    if not validation["valid"]:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=validation["errors"])
 
     service_details = _service_details_dict(getattr(payload, "serviceDetails"))
     is_bookable = bool(getattr(payload, "isBookable", False))
@@ -295,7 +298,6 @@ async def _validate_item_payload(tenant_id: str, tenant_oid: ObjectId, payload, 
 
     return {
         "categoryId": category_oid,
-        "customFields": validation["values"],
         "serviceDetails": service_details,
         "variants": variants,
         "bundleComponents": bundle_components,
@@ -384,8 +386,8 @@ def _duplicate_item_detail(payload) -> str:
 async def create_item(tenant_id: str, payload, user: dict, background_tasks: BackgroundTasks | None = None) -> dict:
     db = get_database()
     tenant_oid = await _ensure_item_access(tenant_id, user)
-    await ensure_tenant_module_usage_available(tenant_oid, "items")
-    validated = await _validate_item_payload(tenant_id, tenant_oid, payload, user)
+    validated = await _validate_item_payload(tenant_oid, payload)
+    custom_fields = await _validate_item_custom_fields(tenant_oid, payload.customFields)
     now = datetime.now(timezone.utc)
     item = {
         "tenantId": tenant_oid,
@@ -410,7 +412,7 @@ async def create_item(tenant_id: str, payload, user: dict, background_tasks: Bac
         # arithmetic reads a number rather than a missing key.
         "variants": _carry_variant_reservations(validated["variants"], None),
         "bundleComponents": validated["bundleComponents"],
-        "customFields": validated["customFields"],
+        "customFields": custom_fields,
         "tags": _normalize_tags(payload.tags),
         "createdAt": now,
         "updatedAt": now,
@@ -518,7 +520,6 @@ async def update_item(tenant_id: str, item_id: str, payload, user: dict, backgro
             "status": candidate_status,
             "unit": candidate_unit,
             "categoryId": payload.categoryId if payload.categoryId is not None else (str(existing.get("categoryId")) if existing.get("categoryId") else None),
-            "customFields": payload.customFields if payload.customFields is not None else existing.get("customFields", {}),
             "serviceDetails": payload.serviceDetails if payload.serviceDetails is not None else type("ServiceDetailsPayload", (), existing.get("serviceDetails", {"durationMinutes": 0, "bufferMinutes": 0, "deliveryMode": "onsite"}))(),
             "variants": payload.variants if payload.variants is not None else [type("VariantPayload", (), variant)() for variant in existing.get("variants", [])],
             "bundleComponents": payload.bundleComponents if payload.bundleComponents is not None else [type("BundlePayload", (), {**component, "itemId": str(component["itemId"])})() for component in existing.get("bundleComponents", [])],
@@ -526,7 +527,7 @@ async def update_item(tenant_id: str, item_id: str, payload, user: dict, backgro
             "price": payload.price if payload.price is not None else existing.get("price", 0),
         },
     )()
-    validated = await _validate_item_payload(tenant_id, tenant_oid, merged_payload, user, item_oid)
+    validated = await _validate_item_payload(tenant_oid, merged_payload, item_oid)
 
     update = {"updatedAt": datetime.now(timezone.utc)}
     for key in ["itemType", "name", "description", "sku", "price", "costPrice", "currency", "unit", "status", "isSellable", "isBookable", "isStockTracked"]:
@@ -542,7 +543,14 @@ async def update_item(tenant_id: str, item_id: str, payload, user: dict, backgro
     if payload.stock is not None:
         update["stock"] = _stock_dict(payload.stock, existing.get("stock"))
     if payload.customFields is not None:
-        update["customFields"] = validated["customFields"]
+        saved_fields = existing.get("customFields") or {}
+        values = await _validate_item_custom_fields(tenant_oid, {**saved_fields, **payload.customFields})
+        field_updates = {key: value for key, value in values.items()
+                         if key in payload.customFields or key not in saved_fields}
+        if isinstance(existing.get("customFields"), dict):
+            update.update({f"customFields.{key}": value for key, value in field_updates.items()})
+        else:
+            update["customFields"] = field_updates
     if payload.serviceDetails is not None:
         update["serviceDetails"] = validated["serviceDetails"]
     if payload.variants is not None:
@@ -637,11 +645,6 @@ async def import_items_from_excel(tenant_id: str, file: UploadFile, user: dict, 
         rows = list(sheet.iter_rows(values_only=True))
         if not rows:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Excel file is empty.")
-
-        # create_item consults the plan cap; this path wrote items without ever asking,
-        # so a spreadsheet was a way around the limit entirely. Checked once for the whole
-        # sheet rather than per row, so the owner is told before anything is written.
-        await ensure_tenant_module_usage_available(tenant_oid, "items", increment=max(0, len(rows) - 1))
 
         raw_headers = [str(header).strip() if header is not None else "" for header in rows[0]]
         headers = [normalize_excel_header(header) for header in raw_headers]

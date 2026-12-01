@@ -4,8 +4,8 @@ from app.core.responses import success_response
 from app.schemas.public_chat_schema import PublicChatMessageRequest
 from app.schemas.public_website_schema import PublicOrderRequest
 from app.services.ai_chat_service import get_public_chat_state, send_public_chat_message
-from app.services.public_website_service import create_public_order, create_public_transaction, get_public_business, get_public_item, list_public_items
-from app.schemas.payment_schema import StripeCheckoutSessionRequest, StripePaymentSyncRequest
+from app.services.public_website_service import StorefrontGroup, create_public_order, create_public_transaction, get_public_business, get_public_item, list_public_items
+from app.schemas.payment_schema import StripeCheckoutSessionRequest, StripePaymentSyncRequest, ChatPaymentCancelRequest
 from app.services.payment_service import create_public_stripe_checkout_session, sync_public_stripe_checkout_session
 
 router = APIRouter(prefix="/public/businesses", tags=["public-website"])
@@ -24,8 +24,9 @@ async def items(
     itemType: str | None = Query(default=None),
     page: int = 1,
     limit: int = 20,
+    group: StorefrontGroup | None = None,
 ):
-    data = await list_public_items(tenantSlug, search, itemType, page, limit)
+    data = await list_public_items(tenantSlug, search, itemType, page, limit, group=group)
     return success_response("Public items fetched successfully.", data["items"], data["pagination"])
 
 
@@ -67,5 +68,12 @@ async def public_stripe_checkout(tenantSlug: str, transactionId: str, payload: S
 
 @router.post("/{tenantSlug}/transactions/{transactionId}/stripe-checkout/sync")
 async def public_stripe_checkout_sync(tenantSlug: str, transactionId: str, payload: StripePaymentSyncRequest):
-    data = await sync_public_stripe_checkout_session(tenantSlug, transactionId, payload.sessionId)
+    data = await sync_public_stripe_checkout_session(tenantSlug, transactionId, payload.sessionId, payload.orderAccessToken)
     return success_response("Stripe checkout synced successfully.", data)
+
+
+@router.post("/{tenantSlug}/transactions/{transactionId}/chat-payment/cancel")
+async def cancel_public_chat_payment(tenantSlug: str, transactionId: str, payload: ChatPaymentCancelRequest):
+    from app.services.stripe_checkout_service import cancel_unpaid_chat_order
+    data = await cancel_unpaid_chat_order(transactionId, slug=tenantSlug, access_token=payload.orderAccessToken)
+    return success_response("Unpaid order cancelled.", data)

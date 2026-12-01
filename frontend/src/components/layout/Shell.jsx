@@ -56,14 +56,17 @@ function NavList({ navItems, navSections, onNavigate, collapsed = false }) {
           <div className="flex flex-col gap-1">
             {section.items.map((item) => {
               const Icon = item.icon;
+              const recommended = Boolean(item.recommendedTo);
               return (
                 <NavLink
                   key={item.to}
-                  to={item.to}
+                  to={item.recommendedTo || item.to}
                   end={item.end}
-                  className={(state) => navClass(state, collapsed)}
+                  className={(state) => `${navClass(state, collapsed)}${recommended && !state.isActive ? " bg-amber-400/10 ring-1 ring-inset ring-amber-300/35" : ""}`}
                   onClick={onNavigate}
-                  title={collapsed ? item.label : undefined}
+                  aria-label={collapsed ? item.label : undefined}
+                  aria-description={recommended ? "Next required setup step" : undefined}
+                  title={collapsed ? recommended ? `${item.label} - next setup step` : item.label : undefined}
                 >
                   {/* Render-prop children so the active marker can be keyed off real state
                       rather than guessed from a class name. */}
@@ -73,13 +76,24 @@ function NavList({ navItems, navSections, onNavigate, collapsed = false }) {
                         <span className="absolute inset-y-2 left-0 w-[3px] rounded-r-full bg-sky-300 shadow-[0_0_8px_rgba(56,189,248,0.8)]" />
                       ) : null}
                       <Icon
+                        aria-hidden="true"
                         size={18}
                         className={`shrink-0 transition-transform duration-200 ${
                           isActive ? "text-white" : "group-hover:scale-110"
                         }`}
                         strokeWidth={2}
                       />
-                      {collapsed ? null : <span className="truncate">{item.label}</span>}
+                      {!collapsed && <span className={`min-w-0 flex-1 ${recommended ? "leading-tight" : "truncate"}`}>{item.label}</span>}
+                      {recommended && (
+                        <span
+                          aria-hidden="true"
+                          className={collapsed
+                            ? "absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-amber-300"
+                            : "shrink-0 rounded-md bg-amber-300/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-100"}
+                        >
+                          {!collapsed && "Next"}
+                        </span>
+                      )}
                     </>
                   )}
                 </NavLink>
@@ -102,11 +116,13 @@ export function Shell({
   headerCenter = null,
   headerActions = null,
   outletContext = null,
+  beforeOutlet,
   flowSteps = [],
   theme = "default",
   backgroundImage = null,
   showSearch = true,
   hidePageHeader = false,
+  fullHeightWorkspace = false,
 }) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   // Collapsing is driven from the top bar only. The rail used to carry its own "Collapse
@@ -217,7 +233,7 @@ export function Shell({
   );
 
   return (
-    <div className={`min-h-screen bg-page lg:flex ${themeClass}`}>
+    <div className={`${fullHeightWorkspace ? "flex h-[100dvh] min-h-0 flex-col overflow-hidden lg:flex-row" : "min-h-screen lg:flex"} bg-page ${themeClass}`}>
       {backgroundImage && (
         <div 
           aria-hidden="true" 
@@ -236,8 +252,8 @@ export function Shell({
       </aside>
       ) : null}
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 border-b border-line/80 bg-white/80 backdrop-blur-xl shadow-[0_4px_20px_-4px_rgba(16,22,51,0.06)] transition-all">
+      <div className={`flex min-w-0 flex-1 flex-col ${fullHeightWorkspace ? "min-h-0 overflow-hidden" : ""}`}>
+        <header className="sticky top-0 z-30 shrink-0 border-b border-line/80 bg-white/80 backdrop-blur-xl shadow-[0_4px_20px_-4px_rgba(16,22,51,0.06)] transition-all">
           <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-blue-500/20 to-transparent shadow-[0_1px_6px_rgba(37,99,235,0.2)]" />
           <div className="flex items-center gap-3 px-4 py-3 sm:px-6 lg:px-8">
             <button
@@ -280,7 +296,7 @@ export function Shell({
           </div>
         </header>
 
-        <main className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8">
+        <main className={fullHeightWorkspace ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-2 sm:p-3" : "min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8"}>
           {/* Pages that open with their own cinematic band carry their own heading, so this block
               is pure duplication there — "Business Dashboard" printed directly above a hero that
               already says what the page is. The step strip is worse than redundant on those pages:
@@ -318,12 +334,13 @@ export function Shell({
           )}
           {/* Most pages render straight into this panel rather than bringing their own
               card, so the workspace surface stays here rather than in each feature. */}
-          <div className="ui-card p-5 sm:p-7">
+          <div className={fullHeightWorkspace ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" : "ui-card p-5 sm:p-7"}>
+            {beforeOutlet}
             <Outlet context={outletContext} />
           </div>
         </main>
 
-        <footer className="border-t border-line bg-white px-4 py-5 sm:px-6 lg:px-8">
+        {!fullHeightWorkspace && <footer className="border-t border-line bg-white px-4 py-5 sm:px-6 lg:px-8">
           <div className="flex flex-col gap-2 text-xs text-muted sm:flex-row sm:items-center sm:justify-between">
             <div className="font-medium">© 2026 BizXusAI. Built as a modern SaaS business platform.</div>
             <div className="flex flex-wrap gap-4 font-semibold uppercase tracking-[0.16em]">
@@ -332,7 +349,7 @@ export function Shell({
               <span>Multi-Role Workspace</span>
             </div>
           </div>
-        </footer>
+        </footer>}
       </div>
 
       {/* Mobile drawer: the same rail, slid in over the content. */}

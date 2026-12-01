@@ -7,35 +7,34 @@ import {
   Building2,
   CalendarClock,
   Check,
-  CheckCircle2,
-  Circle,
   Copy,
   ExternalLink,
   Globe,
   MessageCircle,
-  Rocket,
   ShoppingCart,
   Sparkles,
   Users,
 } from "lucide-react";
 import { Link } from "react-router-dom";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
-import { Card, EmptyState, SectionHeading } from "../../components/ui/index.jsx";
+import { Card, SectionHeading } from "../../components/ui/index.jsx";
 import { AreaChart } from "../../components/ui/charts.jsx";
-import { BusinessSetupRequired, OWNER_IMAGES, OwnerHero, OwnerPrimaryAction, OwnerStat, Stagger, StaggerItem } from "./ownerUi.jsx";
+import { BusinessSetupRequired, OWNER_IMAGES, OwnerStat, Stagger, StaggerItem } from "./ownerUi.jsx";
 import { motion } from "framer-motion";
 
 import { useModules } from "../../context/ModuleContext.jsx";
 import { useTenant } from "../../context/TenantContext.jsx";
+import { BusinessSetupGuide } from "./BusinessSetupGuide.jsx";
+import { setupPath, useBusinessSetup } from "../../context/BusinessSetupContext.jsx";
 import { getAnalyticsSummary } from "../../services/analyticsApi.js";
 
 export function DashboardHome() {
-  const { selectedTenant, tenants, isLoadingTenants } = useTenant();
-  const { enabledModules, tenantPlan } = useModules();
+  const { selectedTenant, isLoadingTenants } = useTenant();
+  const { enabledModules } = useModules();
   const [analytics, setAnalytics] = useState(null);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [showCompletedGuide, setShowCompletedGuide] = useState(false);
+  const setupStatus = useBusinessSetup()?.data;
   const analyticsEnabled = enabledModules.includes("analytics");
 
   useEffect(() => {
@@ -63,55 +62,6 @@ export function DashboardHome() {
   const isPublished = selectedTenant?.websiteStatus === "published";
   const websiteUrl = selectedTenant?.slug ? `/businesses/${selectedTenant.slug}` : "";
 
-  // The 4 essential steps any business owner needs to go from zero to live selling
-  const setupSteps = useMemo(() => {
-    if (!selectedTenant) return [];
-    return [
-      {
-        step: 1,
-        title: "Business Details",
-        description: "Set your store name, business category, phone, WhatsApp number, and address.",
-        done: Boolean(selectedTenant.businessCategoryId && selectedTenant.slug),
-        to: "/dashboard/business",
-        action: "Set up details",
-        reviewAction: "Edit details",
-        icon: Building2,
-      },
-      {
-        step: 2,
-        title: "Products & Services",
-        description: "Add what you sell with prices, photos, and stock quantity.",
-        done: (analyticsSummary?.totalItems ?? 0) > 0,
-        to: "/dashboard/items",
-        action: "Add first product",
-        reviewAction: "Manage catalog",
-        icon: Boxes,
-      },
-      {
-        step: 3,
-        title: "Storefront Design",
-        description: "Customize your website template, hero banner, and the sections visitors see.",
-        done: Boolean(selectedTenant.websiteSettings?.templateCode),
-        to: "/dashboard/public-website",
-        action: "Customize website",
-        reviewAction: "Edit website",
-        icon: Globe,
-      },
-      {
-        step: 4,
-        title: isPublished ? "Storefront is Live" : "Launch & Go Live",
-        description: isPublished
-          ? "Your website is live online and ready to receive customer orders."
-          : "Publish your store to make it visible to customers and begin taking orders.",
-        done: isPublished,
-        to: "/dashboard/public-website",
-        action: "Publish store now",
-        reviewAction: "Website settings",
-        icon: Rocket,
-      },
-    ];
-  }, [selectedTenant, analyticsSummary, isPublished]);
-
   if (isLoadingTenants) {
     return <div className="text-sm text-muted">Loading your business workspace...</div>;
   }
@@ -132,11 +82,6 @@ export function DashboardHome() {
       />
     );
   }
-
-  const doneCount = setupSteps.filter((s) => s.done).length;
-  const allDone = doneCount === setupSteps.length;
-  const progress = Math.round((doneCount / setupSteps.length) * 100);
-  const nextStep = setupSteps.find((s) => !s.done) || setupSteps[setupSteps.length - 1];
 
   function copyStoreLink() {
     if (!selectedTenant?.slug) return;
@@ -231,7 +176,10 @@ export function DashboardHome() {
               <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold ${
                 isPublished ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/30" : "bg-amber-500/20 text-amber-300 border border-amber-400/30"
               }`}>
-                {isPublished ? "● Online Store Live" : "● Setup in Progress"}
+                {isPublished ? "● Online Store Live"
+                  : setupStatus?.websiteStatus === "pending_review" ? "● Awaiting Admin Review"
+                  : setupStatus?.readyForReview ? "● Ready for Review"
+                  : setupStatus ? "● Setup in Progress" : "● Storefront Draft"}
               </span>
             </div>
 
@@ -242,22 +190,22 @@ export function DashboardHome() {
             <p className="text-xs sm:text-sm text-indigo-100/85 leading-relaxed">
               {isPublished
                 ? "Your storefront is live and ready for customer orders. Monitor daily sales, manage catalog, and fulfill orders below."
-                : "Welcome! Complete the 4 simple setup steps below to launch your online store and begin receiving customer orders."}
+                : "Use the setup guide below to check what your business needs before publishing its storefront."}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            {!allDone ? (
+            {setupStatus?.nextStep ? (
               <motion.div whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }}>
                 <Link
-                  to={nextStep.to}
+                  to={setupPath(setupStatus.nextStep, selectedTenant)}
                   className="inline-flex items-center gap-2 rounded-xl bg-white px-5 py-3 text-xs sm:text-sm font-extrabold text-slate-900 shadow-lg hover:bg-slate-100 transition"
                 >
-                  <span>Next: {nextStep.action}</span>
+                  <span>Continue Business Setup</span>
                   <ArrowRight size={15} />
                 </Link>
               </motion.div>
-            ) : (
+            ) : isPublished ? (
               <motion.div whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }}>
                 <Link
                   to="/dashboard/transactions"
@@ -267,7 +215,7 @@ export function DashboardHome() {
                   <ArrowRight size={15} />
                 </Link>
               </motion.div>
-            )}
+            ) : null}
 
             {websiteUrl ? (
               <StorefrontLink
@@ -284,143 +232,7 @@ export function DashboardHome() {
         </div>
       </motion.section>
 
-      {/* 2. THE 4-STEP LAUNCH PROCESS (Visual Roadmap) */}
-      {!allDone || showCompletedGuide ? (
-        <Card className="border-blue-100 bg-white/95 shadow-[0_16px_42px_rgba(16,22,51,0.06)]">
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1 rounded-full bg-brand-50 px-2.5 py-0.5 text-[11px] font-bold text-brand">
-                  <Sparkles size={12} /> Step-by-Step Launch Guide
-                </span>
-                {allDone ? (
-                  <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
-                    All Steps Complete ✓
-                  </span>
-                ) : null}
-              </div>
-              <h2 className="mt-1.5 text-xl font-extrabold text-ink">
-                {allDone ? "Your business is fully configured" : `${doneCount} of ${setupSteps.length} steps completed`}
-              </h2>
-              <p className="mt-0.5 text-xs text-muted">
-                {allDone
-                  ? "Great job! All essential setup steps have been completed."
-                  : "Complete these steps in order to launch your store to the public."}
-              </p>
-            </div>
-
-            <div className="w-full sm:w-60">
-              <div className="mb-1.5 flex justify-between text-xs font-bold text-muted">
-                <span>Setup Progress</span>
-                <span className="text-ink">{progress}%</span>
-              </div>
-              <div className="h-2.5 overflow-hidden rounded-full bg-blue-100/70">
-                <div
-                  className="h-full rounded-full bg-gradient-to-r from-blue-600 to-sky-400 transition-all duration-500"
-                  style={{ width: `${progress}%` }}
-                />
-              </div>
-            </div>
-          </div>
-
-          <ol className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            {setupSteps.map((step) => {
-              const isNext = !step.done && step.title === nextStep.title;
-              const Icon = step.icon;
-              return (
-                <li key={step.title} className="h-full">
-                  <Link
-                    to={step.to}
-                    className={`group relative flex h-full min-h-[195px] flex-col justify-between rounded-2xl border p-5 transition hover:-translate-y-0.5 hover:shadow-lg ${
-                      step.done
-                        ? "border-emerald-200 bg-emerald-50/50"
-                        : isNext
-                          ? "border-brand bg-brand-50/50 ring-2 ring-brand/30"
-                          : "border-blue-100/70 bg-white"
-                    }`}
-                  >
-                    <div>
-                      <div className="flex items-center justify-between">
-                        <span
-                          className={`grid h-10 w-10 place-items-center rounded-xl ${
-                            step.done
-                              ? "bg-emerald-100 text-emerald-700"
-                              : isNext
-                                ? "bg-brand text-white shadow-sm"
-                                : "bg-surface text-muted"
-                          }`}
-                        >
-                          <Icon size={20} />
-                        </span>
-                        {step.done ? (
-                          <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
-                            <CheckCircle2 size={16} /> Done
-                          </span>
-                        ) : (
-                          <span className="flex items-center gap-1 text-[11px] font-black uppercase text-muted">
-                            <Circle size={8} /> Step {step.step}
-                          </span>
-                        )}
-                      </div>
-
-                      <h3 className="mt-3.5 text-sm font-extrabold text-ink">{step.title}</h3>
-                      <p className="mt-1 min-h-[36px] text-xs leading-relaxed text-muted line-clamp-2">
-                        {step.description}
-                      </p>
-                    </div>
-
-                    <div className="mt-4 pt-3 border-t border-line/50 flex items-center justify-between">
-                      <span className={`inline-flex items-center gap-1 text-xs font-bold ${
-                        step.done ? "text-emerald-700" : isNext ? "text-brand" : "text-muted"
-                      }`}>
-                        {step.done ? step.reviewAction : step.action}
-                        <ArrowRight size={13} className="transition group-hover:translate-x-0.5" />
-                      </span>
-                      {isNext ? (
-                        <span className="rounded-full bg-brand px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
-                          Current
-                        </span>
-                      ) : null}
-                    </div>
-                  </Link>
-                </li>
-              );
-            })}
-          </ol>
-
-          {allDone ? (
-            <div className="mt-4 text-right">
-              <button
-                type="button"
-                onClick={() => setShowCompletedGuide(false)}
-                className="text-xs font-bold text-muted hover:text-ink transition"
-              >
-                Hide guide
-              </button>
-            </div>
-          ) : null}
-        </Card>
-      ) : (
-        /* Collapsed guide bar when fully published */
-        <div className="flex items-center justify-between rounded-2xl border border-emerald-200 bg-emerald-50/70 px-5 py-3.5 text-emerald-900 shadow-sm">
-          <div className="flex items-center gap-3">
-            <span className="grid h-8 w-8 place-items-center rounded-full bg-emerald-100 text-emerald-700">
-              <CheckCircle2 size={18} />
-            </span>
-            <div>
-              <span className="text-sm font-bold text-emerald-900">Your store setup is 100% complete!</span>
-              <span className="hidden sm:inline text-xs text-emerald-700 ml-2">All 4 foundation steps are done.</span>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowCompletedGuide(true)}
-            className="text-xs font-bold text-emerald-800 underline underline-offset-2 hover:text-emerald-950"
-          >
-            Review Setup Steps
-          </button>
-        </div>
-      )}
+      <BusinessSetupGuide />
 
       {/* 3. QUICK ACTIONS (Direct shortcuts for daily management) */}
       <div className="space-y-3">
@@ -535,9 +347,7 @@ export function DashboardHome() {
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-base font-extrabold text-ink">{selectedTenant.name}</span>
-              <span className="rounded-full border border-blue-100 bg-brand-50 px-2.5 py-0.5 text-xs font-bold text-brand shadow-xs">
-                {tenantPlan?.displayName || "Basic Free"}
-              </span>
+              
               <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-bold ${
                 isPublished ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-amber-50 text-amber-700 border border-amber-200"
               }`}>

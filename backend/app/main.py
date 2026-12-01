@@ -20,6 +20,7 @@ from app.db.seeders.seed_business_categories import seed_business_categories
 from app.db.seeders.seed_admin import seed_default_admin
 from app.db.seeders.seed_modules import seed_modules
 from app.services.report_scheduler import report_scheduler_loop
+from app.services.stripe_checkout_service import stripe_reconciliation_loop
 
 
 @asynccontextmanager
@@ -32,14 +33,16 @@ async def lifespan(app: FastAPI):
     await seed_modules()
     await seed_business_categories()
     scheduler = asyncio.create_task(report_scheduler_loop()) if settings.report_scheduler_enabled else None
+    stripe_reconciler = asyncio.create_task(stripe_reconciliation_loop()) if settings.stripe_reconciliation_enabled else None
     logging.getLogger(__name__).info("Automatic report scheduler: %s", "enabled" if scheduler else "disabled")
     try:
         yield
     finally:
-        if scheduler:
-            scheduler.cancel()
-            with suppress(asyncio.CancelledError):
-                await scheduler
+        for task in (scheduler, stripe_reconciler):
+            if task:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
         await close_mongo_connection()
 
 

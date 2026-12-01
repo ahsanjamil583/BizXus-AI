@@ -170,6 +170,19 @@ export function LaunchWizardPage() {
     }
   }
 
+  const summary = status?.summary || {};
+  const checks = useMemo(() => status?.checks || [], [status?.checks]);
+
+  const filteredChecks = useMemo(() => {
+    if (filterMode === "required") {
+      return checks.filter((c) => c.required);
+    }
+    if (filterMode === "action_needed") {
+      return checks.filter((c) => c.status === "missing");
+    }
+    return checks;
+  }, [checks, filterMode]);
+
   if (!selectedTenant) {
     return (
       <BusinessSetupRequired
@@ -187,22 +200,9 @@ export function LaunchWizardPage() {
     );
   }
 
-  const summary = status?.summary || {};
-  const checks = status?.checks || [];
-
   const requiredCount = checks.filter((c) => c.required).length;
   const completedRequired = checks.filter((c) => c.required && c.status === "complete").length;
   const missingCount = checks.filter((c) => c.status === "missing").length;
-
-  const filteredChecks = useMemo(() => {
-    if (filterMode === "required") {
-      return checks.filter((c) => c.required);
-    }
-    if (filterMode === "action_needed") {
-      return checks.filter((c) => c.status === "missing");
-    }
-    return checks;
-  }, [checks, filterMode]);
 
   return (
     <section className="space-y-6">

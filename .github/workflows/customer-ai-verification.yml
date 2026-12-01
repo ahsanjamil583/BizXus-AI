@@ -1,0 +1,114 @@
+name: Customer AI integration verification
+
+# Opt-in integration gate. It uses only disposable local data and mock providers,
+# never the developer's Atlas database or live payment/AI keys.
+on:
+  workflow_dispatch:
+
+jobs:
+  backend-integration:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      RUN_MONGO_TESTS: '1'
+      RUN_ATOMIC_CHECKOUT_TESTS: '1'
+      BIZXUS_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/?replicaSet=bizxus_test
+      CROSS_INSTANCE_TEST_URI: mongodb://127.0.0.1:27017/?replicaSet=bizxus_test
+      RUN_CROSS_INSTANCE_TESTS: '1'
+      RUN_COD_MONGO_TESTS: '1'
+      RUN_PROFILE_MONGO_TESTS: '1'
+      RUN_WHATSAPP_ORDER_TESTS: '1'
+      RUN_VOICE_MONGO_TESTS: '1'
+      MONGODB_URI: mongodb://127.0.0.1:27017/?replicaSet=bizxus_test
+      OPENAI_API_KEY: ''
+      GROQ_API_KEY: ''
+      STRIPE_SECRET_KEY: ''
+      REPORT_SCHEDULER_ENABLED: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Start disposable MongoDB replica set
+        run: |
+          docker run --rm -d --name bizxus-test-mongo -p 127.0.0.1:27017:27017 mongo:7 --replSet bizxus_test --bind_ip_all --setParameter transactionLifetimeLimitSeconds=10
+          for attempt in $(seq 1 45); do
+            if docker exec bizxus-test-mongo mongosh --quiet --eval "db.adminCommand({ping:1})"; then break; fi
+            sleep 1
+          done
+          docker exec bizxus-test-mongo mongosh --quiet --eval "rs.initiate({_id:'bizxus_test',members:[{_id:0,host:'127.0.0.1:27017'}]})"
+          for attempt in $(seq 1 45); do
+            if docker exec bizxus-test-mongo mongosh --quiet --eval "quit(db.hello().isWritablePrimary ? 0 : 1)"; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p 'test_*.py' -v
+  frontend-integration:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: node --test tests/*.test.mjs
+      - run: npm run lint
+      - run: npm run build
+      - name: Start disposable MongoDB replica set for browser tests
+        run: |
+          docker run --rm -d --name bizxus-frontend-mongo -p 127.0.0.1:27017:27017 mongo:7 --replSet bizxus_test --bind_ip_all --setParameter transactionLifetimeLimitSeconds=10
+          for attempt in $(seq 1 45); do
+            if docker exec bizxus-frontend-mongo mongosh --quiet --eval "db.adminCommand({ping:1})"; then break; fi
+            sleep 1
+          done
+          docker exec bizxus-frontend-mongo mongosh --quiet --eval "rs.initiate({_id:'bizxus_test',members:[{_id:0,host:'127.0.0.1:27017'}]})"
+          for attempt in $(seq 1 45); do
+            if docker exec bizxus-frontend-mongo mongosh --quiet --eval "quit(db.hello().isWritablePrimary ? 0 : 1)"; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test --config playwright.chat.config.mjs
+      - run: npx playwright test --config playwright.profile.config.mjs
+      - name: Run local Mongo-backed Playwright browser suites (preview, COD, simulated Stripe)
+        env:
+          BIZXUS_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/?replicaSet=bizxus_test
+        run: |
+          pip install -r ../backend/requirements.txt
+          npx playwright test --config playwright.preview.config.mjs
+          npx playwright test --config playwright.cod.config.mjs
+          npx playwright test --config playwright.stripe.config.mjs
+      - name: Stop disposable MongoDB container
+        if: always()
+        run: docker rm -f bizxus-frontend-mongo || true
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: customer-chat-browser-results
+          path: frontend/test-results/
+          if-no-files-found: ignore
+  whatsapp-regression:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: whatsapp-bridge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: whatsapp-bridge/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm test

@@ -14,7 +14,7 @@ import {
 export function PublicBusinessCatalogPage() {
   const location = useLocation();
   const { tenantSlug } = useParams();
-  const { business, items, meta, isLoading, error, loadItems } = usePublicBusinessSite(tenantSlug, { limit: 100, allPages: true });
+  const { business, items, isLoading, error, loadItems } = usePublicBusinessSite(tenantSlug, { limit: 100, allPages: true });
   const [search, setSearch] = useState("");
 
   async function searchItems(event) {
@@ -36,25 +36,29 @@ export function PublicBusinessCatalogPage() {
   }
 
   const siteModel = buildPublicSiteModel(business, items);
-  const showServices = siteModel.serviceLed || location.pathname.endsWith("/services");
+  const showEmptyServices = !siteModel.services.length && location.pathname.endsWith("/services");
+  const merchandiseLabel = siteModel.catalogLabel === "Menu" ? "Menu" : siteModel.merchandiseLabel;
 
   return (
     <PublicWebsiteFrame business={business} currentPage="catalog" siteModel={siteModel}>
       <div className="mx-auto max-w-6xl space-y-8 px-5 py-10">
         {error ? <p role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{error}</p> : null}
-        {showServices ? (
-          <ServiceSection items={siteModel.services.length ? siteModel.services : items} tenantSlug={tenantSlug} theme={siteModel.theme} rowBatch={4} />
+        {siteModel.services.length ? (
+          <ServiceSection items={siteModel.services} tenantSlug={tenantSlug} theme={siteModel.theme} rowBatch={4} />
+        ) : null}
+        {showEmptyServices ? (
+          <p className="rounded-2xl border border-line bg-white p-4 text-sm text-muted">No services to show.</p>
         ) : null}
         <CatalogSection
           rowBatch={4}
-          items={showServices ? siteModel.products : siteModel.products.length ? siteModel.products : items}
-          meta={meta}
+          items={siteModel.merchandise}
+          meta={{ total: siteModel.merchandise.length }}
           search={search}
           searchItems={searchItems}
           setSearch={setSearch}
           tenantSlug={tenantSlug}
           theme={siteModel.theme}
-          title={siteModel.serviceLed ? "Products and packages" : siteModel.catalogLabel}
+          title={merchandiseLabel}
         />
       </div>
     </PublicWebsiteFrame>

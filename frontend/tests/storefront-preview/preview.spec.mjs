@@ -1,5 +1,4 @@
 import { expect, test } from "@playwright/test";
-/* global window */
 
 const password = "7!kRxZ9pL2wQv5sNd8";
 const previewPath = "/preview/businesses/preview-shop";
@@ -206,4 +205,56 @@ test("saving homepage visibility updates the live storefront and read-only previ
   await ownerContext.close();
   await visitorContext.close();
   await adminContext.close();
+});
+
+test("customer enters product chat and clears focus in the same business conversation", async ({ browser, baseURL, request }) => {
+  const publicBusiness = await request.get("/api/v1/public/businesses/preview-shop");
+  if (publicBusiness.status() === 404) {
+    const loginResponse = await request.post("/api/v1/auth/login", { data: { email: "preview-admin@example.com", password } });
+    expect(loginResponse.ok()).toBe(true);
+    const headers = { Authorization: `Bearer ${(await loginResponse.json()).data.accessToken}` };
+    const tenant = await request.get("/api/v1/storefront-preview/businesses/preview-shop", { headers });
+    expect(tenant.ok()).toBe(true);
+    const { id } = (await tenant.json()).data;
+    const approved = await request.post(`/api/v1/admin/tenants/${id}/website-request/decision`, { headers, data: { status: "approved" } });
+    expect(approved.ok()).toBe(true);
+  } else {
+    expect(publicBusiness.ok()).toBe(true);
+  }
+
+  const context = await localContext(browser, baseURL);
+  try {
+    const page = await context.newPage();
+    await page.goto("/customer/login");
+    const loginResponse = page.waitForResponse((response) => response.url().endsWith("/api/v1/customer/auth/login"));
+    await login(page, "customer");
+    const signedIn = await loginResponse;
+    expect(signedIn.ok()).toBe(true);
+    const { accessToken } = (await signedIn.json()).data;
+    const headers = { Authorization: `Bearer ${accessToken}` };
+    expect((await request.get("/api/v1/customer/auth/me", { headers })).ok()).toBe(true);
+    const catalog = await request.get("/api/v1/customer/businesses/preview-shop/items", { headers });
+    expect(catalog.ok()).toBe(true);
+    const product = (await catalog.json()).data.find((item) => item.name === "Preview Widget");
+    await page.goto(`/customer/businesses/preview-shop/items/${product.id}`);
+    const focusResponse = page.waitForResponse((response) => response.url().endsWith("/api/v1/customer/chat/context"));
+    await page.getByRole("link", { name: "Ask AI about this item" }).click();
+    const focused = await focusResponse;
+    expect(focused.ok()).toBe(true);
+    const focusedContext = (await focused.json()).data.context;
+    expect(focusedContext.mode).toBe("product");
+    await expect(page.getByText("Talking about", { exact: false })).toContainText("Preview Widget");
+
+    const clearResponse = page.waitForResponse((response) => response.url().endsWith("/api/v1/customer/chat/context"));
+    await page.getByRole("button", { name: "Clear product focus" }).click();
+    const cleared = await clearResponse;
+    expect(cleared.ok()).toBe(true);
+    const restored = (await cleared.json()).data.context;
+    expect(restored.mode).toBe("business");
+    expect(restored.conversationId).toBe(focusedContext.conversationId);
+    await expect(page.getByRole("heading", { name: "Ask Preview Workshop" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Clear product focus" })).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
 });

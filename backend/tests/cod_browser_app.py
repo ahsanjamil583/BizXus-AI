@@ -29,7 +29,12 @@ async def lifespan(application):
                 "email": account["email"], "phone": account["phone"], "isActive": True,
                 "permissions": {"canCollectCod": allowed}, "createdAt": now, "updatedAt": now})
         customer = await db.users.find_one({"email": "preview-customer@example.com"})
-        await db.customer_profiles.insert_one({"userId": str(customer["_id"]), "phone": "", "defaultAddress": {}, "savedAddresses": [], "preferences": {}, "createdAt": now, "updatedAt": now})
+        await db.customer_profiles.update_one(
+            {"userId": str(customer["_id"])},
+            {"$set": {"defaultAddress": {}, "savedAddresses": [], "preferences": {}, "updatedAt": now},
+             "$setOnInsert": {"phone": customer.get("phone", ""), "createdAt": now}},
+            upsert=True,
+        )
         for suffix, status in (("PARTIAL", "delivered"), ("OWNER", "completed"), ("RETRY", "delivered"), ("WAITING", "pending")):
             order = {"_id": ObjectId(), "tenantId": tenant["_id"], "customerUserId": customer["_id"], "transactionNumber": f"COD-UI-{suffix}",
                 "transactionType": "order", "status": status, "source": "customer_portal" if suffix == "PARTIAL" else "website",

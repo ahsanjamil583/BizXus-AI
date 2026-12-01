@@ -12,7 +12,7 @@ test("Stripe stays in the same tab and verified mock webhook updates owner and c
   const customerContext = await browser.newContext({ baseURL });
   const customer = await customerContext.newPage();
   await login(customer, "customer", "/customer/login");
-  await expect(customer).toHaveURL(/\/customer(?:\/.*)?$/);
+  await expect(customer).toHaveURL(/\/customer\/(?!login)/);
   // Add through the authenticated API to focus UI coverage on checkout/payment.
   const { tenant, item } = await customer.evaluate(async () => {
     const { apiClient } = await import("/src/services/apiClient.js");
@@ -60,7 +60,7 @@ test("Stripe stays in the same tab and verified mock webhook updates owner and c
 
 async function preparePendingStripeOrder(page) {
   await login(page, "customer", "/customer/login");
-  await expect(page).toHaveURL(/\/customer(?:\/.*)?$/);
+  await expect(page).toHaveURL(/\/customer\/(?!login)/);
   return page.evaluate(async () => {
     const { apiClient } = await import("/src/services/apiClient.js");
     const business = await apiClient.get("/customer/businesses/preview-shop");

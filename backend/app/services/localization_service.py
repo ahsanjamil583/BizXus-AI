@@ -158,24 +158,25 @@ def localize_business_summary(
     quote_approval_rate: float,
     momentum_note: str,
     low_stock_note: str,
+    currency: str = "PKR",
 ) -> str:
     if language_mode == "roman_urdu":
         return (
             f"{tenant_name} ne ab tak {total_transactions} tracked transactions handle ki hain, jin mein {total_orders} orders shamil hain. "
-            f"Gross revenue PKR {gross_revenue} hai aur average order value PKR {avg_order_value} hai. "
+            f"Gross revenue {currency} {gross_revenue} hai aur average order value {currency} {avg_order_value} hai. "
             f"Is waqt sab se strong item {top_item} hai. Marketplace share {marketplace_share}% hai aur quote approval {quote_approval_rate}% hai. "
             f"{momentum_note} {low_stock_note}"
         )
     if language_mode == "mixed":
         return (
             f"{tenant_name} ne {total_transactions} tracked transactions process kiye hain, including {total_orders} orders. "
-            f"Gross revenue PKR {gross_revenue} hai aur average order value PKR {avg_order_value} hai. "
+            f"Gross revenue {currency} {gross_revenue} hai aur average order value {currency} {avg_order_value} hai. "
             f"Top performing item {top_item} hai. Marketplace share {marketplace_share}% aur quote approval {quote_approval_rate}% hai. "
             f"{momentum_note} {low_stock_note}"
         )
     return (
         f"{tenant_name} has processed {total_transactions} tracked transactions, including {total_orders} orders. "
-        f"Gross revenue is PKR {gross_revenue} and average order value is PKR {avg_order_value}. "
+        f"Gross revenue is {currency} {gross_revenue} and average order value is {currency} {avg_order_value}. "
         f"The strongest current item is {top_item}. Marketplace share is {marketplace_share}% and quote approval is {quote_approval_rate}%. "
         f"{momentum_note} {low_stock_note}"
     )

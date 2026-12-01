@@ -15,8 +15,10 @@ from fastapi import HTTPException
 
 from app.ai.agents.actions import is_affirmative
 from app.ai.agents.tools import normalize_message_text
+from app.db.atomic_checkout import atomic_checkout
 from app.db.mongodb import get_database
 from app.services.category_config_service import tenant_fulfillment_rules
+from app.services.customer_cart_store import active_cart_scope, cart_changed, cart_version, consume_cart
 from app.services.localization_service import normalize_optional_pk_phone_or_blank
 from app.services.payment_service import get_customer_payment_options_for_tenant
 
@@ -173,31 +175,7 @@ async def _submit_order(tenant, basket, conversation, pending):
         return "This business is not currently accepting public orders. Please contact the store."
     tenant = live_tenant
     claim_query = {**query, "whatsappCheckout": pending}
-    if basket.kind == "draft":
-        claim_query["basketDraft.items"] = stored_lines
-        claim_query["checkoutDraft"] = draft
-    claimed = await db.conversations.find_one_and_update(
-        claim_query,
-        {"$set": {"whatsappCheckout.status": "creating"}},
-    )
-    if not claimed:
-        return "This checkout is already being processed. Please wait; do not submit another order."
     order_id = pending["orderId"]
-    cart = None
-    if basket.kind == "cart":
-        cart = await db.carts.find_one_and_update(
-            {
-                "tenantId": tenant["_id"],
-                "customerUserId": ObjectId(basket.identity.customerUserId),
-                "status": "active",
-                "items": stored_lines,
-                "checkoutDraft": draft,
-            },
-            {"$set": {"status": "checked_out"}},
-        )
-        if not cart:
-            await db.conversations.update_one(query, {"$set": {"whatsappCheckout": {}}})
-            return "Your cart changed. Please review it and request checkout again."
     requested = [
         {key: line.get(key) for key in ("itemId", "quantity", "selectedVariantIndex", "selectedVariantName", "selectedOptions", "variantSku")}
         for line in summary["lines"]
@@ -206,83 +184,83 @@ async def _submit_order(tenant, basket, conversation, pending):
         "type": draft.get("fulfillmentType") or "none",
         "address": {"line1": draft.get("addressLine1", ""), "city": draft.get("addressCity", "")},
     }
-    order = None
-    try:
-        if basket.kind == "cart":
-            from app.services.customer_portal_common_service import get_customer_profile_and_user
-            from app.services.customer_portal_service import _build_transaction_from_items
+    if basket.kind == "cart":
+        from app.services.customer_portal_common_service import get_customer_profile_and_user
+        from app.services.customer_portal_service import _build_transaction_from_items, after_customer_checkout
 
-            user = await db.users.find_one({"_id": ObjectId(basket.identity.customerUserId), "status": "active", "accountType": "customer"})
-            if not user:
-                raise HTTPException(422, "Your customer account is unavailable. Please contact the store.")
-            profile, _ = await get_customer_profile_and_user(user)
-            # The checkout's explicitly supplied contact takes precedence in its snapshot;
-            # it never changes the account or grants identity to another phone.
-            user = {**user, "fullName": draft.get("customerName") or user.get("fullName", "")}
-            profile = {**profile, "phone": draft.get("customerPhone") or basket.identity.phone}
+        customer_id = ObjectId(basket.identity.customerUserId)
+        scope = active_cart_scope(customer_id, tenant["_id"])
+        user = await db.users.find_one({"_id": customer_id, "status": "active", "accountType": "customer"})
+        if not user:
+            return "Your customer account is unavailable. Please contact the store."
+        profile, _ = await get_customer_profile_and_user(user)
+        user = {**user, "fullName": draft.get("customerName") or user.get("fullName", "")}
+        profile = {**profile, "phone": draft.get("customerPhone") or basket.identity.phone}
+
+        async def place(session):
+            previous = await db.transactions.find_one({"_id": order_id, "tenantId": tenant["_id"],
+                "customerUserId": customer_id, "whatsappConversationId": conversation["_id"]}, session=session)
+            if previous:
+                return previous, False
+            cart = await db.carts.find_one(scope, session=session)
+            if (not cart or cart_version(cart) != pending.get("cartVersion") or cart["items"] != stored_lines
+                or cart.get("checkoutDraft") != draft):
+                raise cart_changed()
+            result = await db.conversations.update_one(claim_query,
+                {"$set": {"whatsappCheckout": {**pending, "status": "completed"}}}, session=session)
+            if not result.matched_count:
+                raise cart_changed()
+            await consume_cart(db, cart, order_id, session=session)
             order = await _build_transaction_from_items(
-                tenant,
-                requested,
-                fulfillment,
-                "",
-                {},
-                user,
-                profile,
-                "customer_portal",
-                payment_method=draft["paymentMethod"],
-                _transaction_id=order_id,
-                _whatsapp_conversation_id=conversation["_id"],
-                _expected_subtotal=summary["subtotal"],
+                tenant, requested, fulfillment, "", {}, user, profile, "customer_portal",
+                payment_method=draft["paymentMethod"], _transaction_id=order_id,
+                _whatsapp_conversation_id=conversation["_id"], _expected_subtotal=summary["subtotal"],
+                _session=session, _checkout_marker={"cartId": cart["_id"], "version": cart_version(cart), "channel": "whatsapp"},
             )
-        else:
-            from app.services.public_website_service import create_public_transaction
+            return order, True
 
-            payload = SimpleNamespace(
-                customerName=draft["customerName"],
-                customerPhone=draft["customerPhone"],
-                customerEmail="",
-                transactionType="auto",
-                paymentMethod=draft["paymentMethod"],
-                items=requested,
-                fulfillment=fulfillment,
-                notes="",
-                customFields={},
-                conversationId=None,
-            )
-            await create_public_transaction(
-                tenant["slug"],
-                payload,
-                _transaction_id=order_id,
-                _whatsapp_conversation_id=conversation["_id"],
-                _expected_subtotal=summary["subtotal"],
-            )
-            order = await db.transactions.find_one({"_id": order_id, "tenantId": tenant["_id"]})
-    except Exception as exc:
-        # A persisted transaction may have been accepted before a response was lost.
-        # Never re-arm that submission or release its cart for another order.
-        existing = await db.transactions.find_one({"_id": order_id, "tenantId": tenant["_id"]})
-        if existing:
-            return "Your order submission is being checked. Please contact the store before trying again."
-        if cart:
-            await db.carts.update_one({"_id": cart["_id"], "status": "checked_out"}, {"$set": {"status": "active"}})
-        await db.conversations.update_one(query, {"$set": {"whatsappCheckout": {}}})
-        detail = (
-            exc.detail
-            if isinstance(exc, HTTPException) and isinstance(exc.detail, str) and exc.status_code in {404, 409, 422, 429}
-            else "Please review availability, payment and required details with the store."
+        try:
+            order, created = await atomic_checkout(db, place)
+        except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, str) else "Please review your order details."
+            return f"The order could not be created. {detail}"
+        if created:
+            await after_customer_checkout(tenant, order, user)
+    else:
+        from app.services.public_website_service import create_public_transaction
+
+        claimed = await db.conversations.find_one_and_update(
+            {**claim_query, "basketDraft.items": stored_lines, "checkoutDraft": draft},
+            {"$set": {"whatsappCheckout.status": "creating"}},
         )
-        return f"The order could not be created. Your cart is preserved. {detail} Then request checkout again."
-    if not order:
-        return "Your order submission is being checked. Please contact the store before trying again."
-    if basket.kind == "draft":
+        if not claimed:
+            return "This checkout is already being processed. Please wait; do not submit another order."
+        payload = SimpleNamespace(
+            customerName=draft["customerName"], customerPhone=draft["customerPhone"], customerEmail="",
+            transactionType="auto", paymentMethod=draft["paymentMethod"], items=requested,
+            fulfillment=fulfillment, notes="", customFields={}, conversationId=None,
+        )
+        try:
+            await create_public_transaction(tenant["slug"], payload, _transaction_id=order_id,
+                _whatsapp_conversation_id=conversation["_id"], _expected_subtotal=summary["subtotal"])
+            order = await db.transactions.find_one({"_id": order_id, "tenantId": tenant["_id"]})
+        except Exception as exc:
+            existing = await db.transactions.find_one({"_id": order_id, "tenantId": tenant["_id"]})
+            if existing:
+                return "Your order submission is being checked. Please contact the store before trying again."
+            await db.conversations.update_one(query, {"$set": {"whatsappCheckout": {}}})
+            detail = (exc.detail if isinstance(exc, HTTPException) and isinstance(exc.detail, str)
+                      and exc.status_code in {404, 409, 422, 429}
+                      else "Please review availability, payment and required details with the store.")
+            return f"The order could not be created. Your cart is preserved. {detail} Then request checkout again."
+        if not order:
+            return "Your order submission is being checked. Please contact the store before trying again."
         cleared = await db.conversations.update_one(
             {**query, "basketDraft.items": stored_lines}, {"$set": {"basketDraft.items": [], "checkoutDraft": {}}}
         )
         if not cleared.matched_count:
             return "Your order was submitted, but its cart needs review. Please contact the store before trying again."
-    # Keep the submission in 'creating' until cleanup succeeds. A database failure
-    # here must not expose the already-submitted guest lines as a fresh checkout.
-    await db.conversations.update_one(query, {"$set": {"whatsappCheckout": {**pending, "status": "completed"}}})
+        await db.conversations.update_one(query, {"$set": {"whatsappCheckout": {**pending, "status": "completed"}}})
     reply = _order_reply(order)
     if draft["paymentMethod"] == "stripe_test":
         try:
@@ -370,9 +348,13 @@ async def advance_checkout(state, basket, conversation, previous_pending):
         fields.append("customerPhone")
     state.checkoutReadiness = {**state.checkoutReadiness, "canCheckout": not missing, "missing": missing, "missingFields": fields}
     state.pendingConfirmation = {**state.pendingConfirmation, "awaitingDetails": fields}
+    if basket.kind == "cart":
+        state.basket = await basket.summary()
+        current_cart_version = basket.observed_version
     fingerprint = _fingerprint(state.basket, draft, basket.identity)
     if pending.get("status") == "ready" and confirmation and not missing:
-        if pending.get("fingerprint") == fingerprint and live_reference(pending):
+        if (pending.get("fingerprint") == fingerprint and live_reference(pending)
+            and (basket.kind != "cart" or pending.get("cartVersion") == current_cart_version)):
             reply = await _submit_order(state.tenant, basket, conversation, pending)
             state.basket = await basket.summary()
             state.checkoutDraft = await basket.get_checkout_draft()
@@ -402,6 +384,8 @@ async def advance_checkout(state, basket, conversation, previous_pending):
             await db.conversations.update_one(query, {"$set": {"whatsappCheckout": {}}})
         return " ".join(part for part in (prefix, summary, *missing) if part)
     pending = {"status": "ready", "fingerprint": fingerprint, "orderId": ObjectId(), "at": datetime.now(UTC)}
+    if basket.kind == "cart":
+        pending["cartVersion"] = current_cart_version
     await db.conversations.update_one(query, {"$set": {"whatsappCheckout": pending}})
     fulfillment_text = fulfillment or "none"
     if fulfillment == "delivery":

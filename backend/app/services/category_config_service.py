@@ -196,10 +196,16 @@ def build_tenant_category_hints(category: dict | None) -> dict:
 def tenant_fulfillment_rules(tenant: dict) -> dict:
     category_hints = ((tenant.get("settings") or {}).get("categoryHints") or {})
     rules = dict(category_hints.get("fulfillment") or {})
-    allowed_types = rules.get("allowedTypes") or DEFAULT_FULFILLMENT_RULES["allowedTypes"]
-    owner_types = (tenant.get("businessDetails") or {}).get("fulfillmentTypes")
-    if owner_types:
-        allowed_types = [value for value in allowed_types if value in owner_types]
+    category_allowed = [value for value in (rules.get("allowedTypes") or []) if value in ("delivery", "pickup", "none")]
+    owner_types = [
+        value
+        for value in ((tenant.get("businessDetails") or {}).get("fulfillmentTypes") or [])
+        if value in ("delivery", "pickup", "none")
+    ]
+    if category_allowed:
+        allowed_types = [value for value in category_allowed if value in owner_types] if owner_types else category_allowed
+    else:
+        allowed_types = owner_types or list(DEFAULT_FULFILLMENT_RULES["allowedTypes"])
     rules["allowedTypes"] = allowed_types
     if rules.get("defaultType") not in allowed_types:
         rules["defaultType"] = allowed_types[0] if allowed_types else "none"
@@ -225,12 +231,10 @@ def build_category_analytics_insights(tenant: dict, summary: dict, conversion: d
     for suggestion in analytics_config.get("suggestions", []):
         suggestion_lower = suggestion.lower()
         status = "info"
-        if "low-stock" in suggestion_lower or "stock" in suggestion_lower:
-            status = "attention" if low_stock_items else "healthy"
-        elif "repeat" in suggestion_lower:
-            status = "info"
-        elif "conversion" in suggestion_lower or "approval" in suggestion_lower:
-            status = "attention" if float(conversion.get("quoteApprovalRate", 0) or 0) < 30 else "healthy"
+        if "stock" in suggestion_lower and low_stock_items:
+            status = "attention"
+        elif "quote" in suggestion_lower and "approval" in suggestion_lower and summary.get("totalQuotes"):
+            status = "attention" if conversion.get("quoteApprovalRate", 0) < 30 else "healthy"
         insights.append({"label": suggestion, "status": status})
     return insights
 

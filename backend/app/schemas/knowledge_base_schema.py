@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -8,6 +10,7 @@ class KnowledgeTextCreateRequest(BaseModel):
     tags: list[str] = Field(default_factory=list)
     metadata: dict = Field(default_factory=dict)
     isActive: bool = True
+    audience: Literal["private", "customer"] = "private"
 
 
 class KnowledgeDocumentUpdateRequest(BaseModel):
@@ -17,6 +20,16 @@ class KnowledgeDocumentUpdateRequest(BaseModel):
     tags: list[str] | None = None
     metadata: dict | None = None
     isActive: bool | None = None
+    audience: Literal["private", "customer"] | None = None
+
+
+class KnowledgeDocumentClassificationItem(BaseModel):
+    documentId: str = Field(min_length=1, max_length=64)
+    audience: Literal["private", "customer"]
+
+
+class KnowledgeClassificationRequest(BaseModel):
+    classifications: list[KnowledgeDocumentClassificationItem] = Field(min_length=1, max_length=100)
 
 
 class KnowledgeBaseTestQuestionRequest(BaseModel):

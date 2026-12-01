@@ -340,27 +340,27 @@ class HookWiringTests(unittest.TestCase):
     def test_every_online_order_path_triggers_a_confirmation(self):
         import inspect
 
-        from app.services import customer_portal_service, public_website_service
+        from app.services import chat_checkout_service, customer_portal_service, public_website_service, whatsapp_ordering_service
 
-        # The customer path announces through a helper so that a failing notification
-        # cannot abort an order that has already been placed, so follow the call chain
-        # rather than looking for the name in one function body.
-        builder = inspect.getsource(customer_portal_service._build_transaction_from_items)
-        self.assertIn("_announce_new_transaction", builder)
         self.assertIn("notify_order_placed", inspect.getsource(customer_portal_service._announce_new_transaction))
+        self.assertIn("_announce_new_transaction", inspect.getsource(customer_portal_service.after_customer_checkout))
+        for handler in (customer_portal_service.create_customer_transaction, customer_portal_service.confirm_customer_draft_order,
+                        chat_checkout_service.confirm_cart_order, whatsapp_ordering_service._submit_order):
+            source = inspect.getsource(handler)
+            self.assertLess(source.index("await atomic_checkout("), source.index("after_customer_checkout("))
         self.assertIn("notify_order_placed", inspect.getsource(public_website_service.create_public_transaction))
 
     def test_a_failing_notification_cannot_undo_a_placed_order(self):
-        """The caller restores the cart to active on any exception. If a notification
-        raised, the customer got a live cart for an order that already existed and a
-        retry placed it twice."""
-        import inspect
+        import asyncio
+        from unittest.mock import AsyncMock, patch
 
         from app.services import customer_portal_service
 
-        builder = inspect.getsource(customer_portal_service._build_transaction_from_items)
-        announce_call = builder[builder.index("_announce_new_transaction"):]
-        self.assertIn("except Exception", announce_call)
+        transaction = {"_id": ObjectId(), "transactionType": "order", "source": "customer_portal", "transactionNumber": "ORDER-1"}
+        with patch.object(customer_portal_service, "sync_customer_stats_for_transaction", new=AsyncMock()), \
+             patch.object(customer_portal_service, "_announce_new_transaction", new=AsyncMock(side_effect=RuntimeError("Notification failed"))), \
+             self.assertLogs(customer_portal_service.logger, level="ERROR"):
+            asyncio.run(customer_portal_service.after_customer_checkout({}, transaction, {}))
 
     def test_payment_confirmation_hangs_off_the_one_settlement_path(self):
         """Gateway callback, Stripe webhook, owner-recorded payment and the cashier till

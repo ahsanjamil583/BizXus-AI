@@ -4,9 +4,9 @@ from fastapi.responses import HTMLResponse
 from app.core.responses import success_response
 from app.core.private_uploads import customer_payment_result
 from app.core.security import get_current_customer_user
-from app.schemas.customer_portal_schema import CartItemCreateRequest, CartItemUpdateRequest, CustomerChatMessageRequest, CustomerDraftConfirmRequest, CustomerOrderCreateRequest, FavoriteItemRequest
+from app.schemas.customer_portal_schema import CartItemCreateRequest, CartItemUpdateRequest, CustomerChatContextRequest, CustomerChatMessageRequest, MarketplaceChatMessageRequest, CustomerDraftConfirmRequest, CustomerOrderCreateRequest, FavoriteItemRequest
 from app.services.customer_notification_service import list_customer_notifications, mark_all_customer_notifications_read, mark_customer_notification_read
-from app.services.ai_chat_service import get_customer_chat_state, send_customer_chat_message
+from app.services.ai_chat_service import get_customer_chat_state, get_marketplace_chat_state, send_customer_chat_message, send_marketplace_chat_message, update_customer_chat_context
 from app.services.customer_portal_service import (
     add_cart_item,
     add_customer_favorite,
@@ -32,6 +32,9 @@ from app.services.customer_portal_service import (
 from app.services.payment_service import submit_customer_payment_proof
 from app.services.payment_service import create_customer_stripe_checkout_session, create_gateway_checkout, get_customer_payment_receipt_html, resend_wallet_otp_payment, start_wallet_otp_payment, sync_customer_stripe_checkout_session, verify_wallet_otp_payment
 from app.schemas.payment_schema import GatewayCheckoutRequest, StripeCheckoutSessionRequest, StripePaymentSyncRequest, WalletOtpCheckoutRequest, WalletOtpVerifyRequest
+
+from app.schemas.customer_portal_schema import ChatCartAddRequest, ChatCheckoutReviewRequest, ChatCheckoutConfirmRequest
+from app.services.chat_checkout_service import add_focused_cart_item, review_cart_order, confirm_cart_order
 
 router = APIRouter(prefix="/customer", tags=["customer-portal"])
 
@@ -104,9 +107,28 @@ async def chat_state(tenantSlug: str, current_user: dict = Depends(get_current_c
     return success_response("Customer chat fetched successfully.", data)
 
 
+@router.get("/chat")
+async def marketplace_chat_state(current_user: dict = Depends(get_current_customer_user)):
+    return success_response("Marketplace chat fetched successfully.", await get_marketplace_chat_state(current_user))
+
+
+@router.post("/chat/messages")
+async def marketplace_chat_message(payload: MarketplaceChatMessageRequest, current_user: dict = Depends(get_current_customer_user)):
+    data = await send_marketplace_chat_message(payload.messageText, current_user, conversation_id=payload.conversationId,
+                                               context_revision=payload.contextRevision)
+    return success_response("Marketplace chat message processed successfully.", data)
+
+
+@router.put("/chat/context")
+async def set_chat_context(payload: CustomerChatContextRequest, current_user: dict = Depends(get_current_customer_user)):
+    return success_response("Customer chat context updated successfully.", await update_customer_chat_context(payload, current_user))
+
+
 @router.post("/businesses/{tenantSlug}/chat/messages")
 async def chat_message(tenantSlug: str, payload: CustomerChatMessageRequest, current_user: dict = Depends(get_current_customer_user)):
-    data = await send_customer_chat_message(tenantSlug, payload.messageText, current_user)
+    data = await send_customer_chat_message(
+        tenantSlug, payload.messageText, current_user, conversation_id=payload.conversationId, context_revision=payload.contextRevision,
+    )
     return success_response("Customer chat message processed successfully.", data)
 
 
@@ -141,15 +163,15 @@ async def add_item(payload: CartItemCreateRequest, current_user: dict = Depends(
 
 
 @router.put("/cart/items/{lineRef}")
-async def update_item(lineRef: str, payload: CartItemUpdateRequest, current_user: dict = Depends(get_current_customer_user)):
+async def update_item(lineRef: str, payload: CartItemUpdateRequest, current_user: dict = Depends(get_current_customer_user), chatEdit: bool = False):
     """``lineRef`` is a cart lineId; an itemId still works for carts created before lines had ids."""
-    data = await update_cart_item(lineRef, payload, current_user)
+    data = await update_cart_item(lineRef, payload, current_user, chat_edit=True) if chatEdit else await update_cart_item(lineRef, payload, current_user)
     return success_response("Cart item updated successfully.", data)
 
 
 @router.delete("/cart/items/{lineRef}")
-async def remove_item(lineRef: str, current_user: dict = Depends(get_current_customer_user)):
-    data = await remove_cart_item(lineRef, current_user)
+async def remove_item(lineRef: str, current_user: dict = Depends(get_current_customer_user), chatEdit: bool = False):
+    data = await remove_cart_item(lineRef, current_user, chat_edit=True) if chatEdit else await remove_cart_item(lineRef, current_user)
     return success_response("Cart item removed successfully.", data)
 
 
@@ -276,3 +298,25 @@ async def verify_wallet_checkout(orderId: str, paymentRecordId: str, payload: Wa
 async def resend_wallet_checkout(orderId: str, paymentRecordId: str, current_user: dict = Depends(get_current_customer_user)):
     data = await resend_wallet_otp_payment(orderId, paymentRecordId, current_user)
     return success_response("A new verification code was sent.", customer_payment_result(data))
+
+
+@router.post("/businesses/{tenantSlug}/chat/cart/items")
+async def chat_add_item(tenantSlug: str, payload: ChatCartAddRequest, current_user: dict = Depends(get_current_customer_user)):
+    return success_response("Cart updated.", await add_focused_cart_item(tenantSlug, payload, current_user))
+
+
+@router.post("/businesses/{tenantSlug}/chat/checkout/review")
+async def chat_checkout_review(tenantSlug: str, payload: ChatCheckoutReviewRequest, current_user: dict = Depends(get_current_customer_user)):
+    return success_response("Review your order.", await review_cart_order(tenantSlug, payload, current_user))
+
+
+@router.post("/businesses/{tenantSlug}/chat/checkout/confirm")
+async def chat_checkout_confirm(tenantSlug: str, payload: ChatCheckoutConfirmRequest, current_user: dict = Depends(get_current_customer_user)):
+    return success_response("Order placed.", await confirm_cart_order(tenantSlug, payload, current_user))
+
+
+@router.post("/transactions/{orderId}/chat-payment/cancel")
+async def cancel_customer_chat_payment(orderId: str, current_user: dict = Depends(get_current_customer_user)):
+    from app.services.stripe_checkout_service import cancel_unpaid_chat_order
+    data = await cancel_unpaid_chat_order(orderId, user=current_user)
+    return success_response("Unpaid order cancelled.", data)

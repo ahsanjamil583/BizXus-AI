@@ -108,32 +108,36 @@ export function CountUp({ value, duration = 950, format }) {
   useEffect(() => {
     const node = nodeRef.current;
     if (!node) return undefined;
-    if (reduce) {
+    if (reduce || started.current || duration <= 0 || typeof IntersectionObserver === "undefined") {
       setDisplay(value);
       return undefined;
     }
 
+    let frame;
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
           if (!entry.isIntersecting || started.current) continue;
           started.current = true;
-          const from = 0;
+          observer.disconnect();
           const start = performance.now();
           function tick(now) {
             const progress = Math.min(1, (now - start) / duration);
             const eased = 1 - (1 - progress) ** 3;
-            setDisplay(Math.round(from + (value - from) * eased));
-            if (progress < 1) requestAnimationFrame(tick);
+            setDisplay(Math.round(value * eased));
+            if (progress < 1) frame = requestAnimationFrame(tick);
           }
-          requestAnimationFrame(tick);
+          frame = requestAnimationFrame(tick);
         }
       },
       { threshold: 0.3 },
     );
 
     observer.observe(node);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
   }, [value, duration, reduce]);
 
   return <span ref={nodeRef}>{format ? format(display) : display}</span>;

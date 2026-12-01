@@ -5,14 +5,12 @@ from app.core.responses import success_response
 from app.core.security import get_current_user
 from app.schemas.admin_schema import (
     AdminModuleUpdateRequest,
-    AdminPackageUpgradeDecisionRequest,
     AdminTenantUpdateRequest,
     AdminUserUpdateRequest,
     AdminWebsiteRequestDecisionRequest,
 )
 from app.schemas.module_schema import ModuleCreateRequest
 from app.services.admin_service import (
-    decide_admin_package_upgrade,
     decide_admin_website_request,
     get_admin_overview,
     get_admin_payments,
@@ -83,18 +81,6 @@ async def update_tenant(tenantId: str, payload: AdminTenantUpdateRequest, curren
     require_platform_admin(current_user)
     data = await update_admin_tenant(tenantId, payload)
     return success_response("Admin tenant updated successfully.", data)
-
-
-@router.post("/tenants/{tenantId}/package-requests/{planCode}/decision")
-async def decide_package_request(
-    tenantId: str,
-    planCode: str,
-    payload: AdminPackageUpgradeDecisionRequest,
-    current_user: dict = Depends(get_current_user),
-):
-    require_platform_admin(current_user)
-    data = await decide_admin_package_upgrade(tenantId, planCode, payload, current_user)
-    return success_response("Package upgrade request updated successfully.", data)
 
 
 @router.post("/tenants/{tenantId}/website-request/decision")

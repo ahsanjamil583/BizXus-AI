@@ -5,8 +5,6 @@ from app.db.mongodb import get_database, get_mongo_status
 
 logger = logging.getLogger(__name__)
 
-ALL_PLANS = ["starter", "growth", "scale"]
-
 DEFAULT_MODULES = [
     {
         "code": "items",
@@ -16,12 +14,6 @@ DEFAULT_MODULES = [
         "apiPrefix": "/items",
         "frontendRoutes": ["/dashboard/items", "/dashboard/items/import"],
         "dependencies": [],
-        "availability": {"includedPlans": ALL_PLANS},
-        "usageLimits": {
-            "starter": {"metricCode": "active_items", "label": "Active items", "limit": 50},
-            "growth": {"metricCode": "active_items", "label": "Active items", "limit": 500},
-            "scale": {"metricCode": "active_items", "label": "Active items", "limit": None},
-        },
     },
     {
         "code": "customers",
@@ -31,12 +23,6 @@ DEFAULT_MODULES = [
         "apiPrefix": "/customers",
         "frontendRoutes": ["/dashboard/customers"],
         "dependencies": [],
-        "availability": {"includedPlans": ALL_PLANS},
-        "usageLimits": {
-            "starter": {"metricCode": "customers", "label": "Customer records", "limit": 200},
-            "growth": {"metricCode": "customers", "label": "Customer records", "limit": 2000},
-            "scale": {"metricCode": "customers", "label": "Customer records", "limit": None},
-        },
     },
     {
         "code": "website_builder",
@@ -46,7 +32,6 @@ DEFAULT_MODULES = [
         "apiPrefix": "/public",
         "frontendRoutes": ["/dashboard/public-website"],
         "dependencies": [],
-        "availability": {"includedPlans": ALL_PLANS},
     },
     {
         "code": "customer_portal",
@@ -56,7 +41,6 @@ DEFAULT_MODULES = [
         "apiPrefix": "/customer",
         "frontendRoutes": ["/customer/marketplace"],
         "dependencies": ["website_builder", "items"],
-        "availability": {"includedPlans": ALL_PLANS},
     },
     {
         "code": "ai_chat",
@@ -66,11 +50,6 @@ DEFAULT_MODULES = [
         "apiPrefix": "/chat",
         "frontendRoutes": ["/dashboard/ai-conversations", "/dashboard/knowledge-base", "/dashboard/agent-tools"],
         "dependencies": ["website_builder"],
-        "availability": {"includedPlans": ALL_PLANS},
-        "usageLimits": {
-            "growth": {"metricCode": "monthly_ai_messages", "label": "Monthly AI chats", "limit": 300},
-            "scale": {"metricCode": "monthly_ai_messages", "label": "Monthly AI chats", "limit": None},
-        },
     },
 
     {
@@ -81,11 +60,6 @@ DEFAULT_MODULES = [
         "apiPrefix": "/whatsapp",
         "frontendRoutes": ["/dashboard/whatsapp-agent"],
         "dependencies": ["ai_chat"],
-        "availability": {"includedPlans": ALL_PLANS},
-        "usageLimits": {
-            "growth": {"metricCode": "monthly_whatsapp_messages", "label": "Monthly WhatsApp messages", "limit": 300},
-            "scale": {"metricCode": "monthly_whatsapp_messages", "label": "Monthly WhatsApp messages", "limit": None},
-        },
     },
 
     {
@@ -96,10 +70,6 @@ DEFAULT_MODULES = [
         "apiPrefix": "/owner-agent",
         "frontendRoutes": ["/dashboard/owner-agent"],
         "dependencies": ["ai_chat", "analytics", "reports", "notifications"],
-        "availability": {"includedPlans": ALL_PLANS},
-        "usageLimits": {
-            "scale": {"metricCode": "monthly_owner_agent_messages", "label": "Monthly owner assistant messages", "limit": None}
-        },
     },
     {
         "code": "analytics",
@@ -109,7 +79,6 @@ DEFAULT_MODULES = [
         "apiPrefix": "/analytics",
         "frontendRoutes": ["/dashboard/analytics"],
         "dependencies": [],
-        "availability": {"includedPlans": ALL_PLANS},
     },
     {
         "code": "payments",
@@ -119,7 +88,6 @@ DEFAULT_MODULES = [
         "apiPrefix": "/payments",
         "frontendRoutes": ["/dashboard/payments"],
         "dependencies": ["customer_portal"],
-        "availability": {"includedPlans": ALL_PLANS},
     },
     {
         "code": "cashier",
@@ -129,7 +97,6 @@ DEFAULT_MODULES = [
         "apiPrefix": "/cashier",
         "frontendRoutes": ["/dashboard/cashiers", "/dashboard/orders/import", "/cashier"],
         "dependencies": ["items"],
-        "availability": {"includedPlans": ALL_PLANS},
     },
     {
         "code": "reports",
@@ -139,7 +106,6 @@ DEFAULT_MODULES = [
         "apiPrefix": "/reports",
         "frontendRoutes": ["/dashboard/reports"],
         "dependencies": ["analytics"],
-        "availability": {"includedPlans": ALL_PLANS},
     },
     {
         "code": "admin",
@@ -148,7 +114,6 @@ DEFAULT_MODULES = [
         "category": "admin",
         "apiPrefix": "/admin",
         "frontendRoutes": ["/admin"],
-        "availability": {"includedPlans": ALL_PLANS},
     },
     {
         "code": "notifications",
@@ -158,7 +123,6 @@ DEFAULT_MODULES = [
         "apiPrefix": "/notifications",
         "frontendRoutes": ["/dashboard/notifications"],
         "dependencies": [],
-        "availability": {"includedPlans": ALL_PLANS},
     },
 ]
 
@@ -173,9 +137,7 @@ async def seed_modules() -> None:
     now = datetime.now(timezone.utc)
     # Fields a platform admin can edit through update_admin_module are seeded on insert
     # only. `$set`ting the whole default document on every boot silently reverted every
-    # admin change to dependencies, availability, usage limits and names on restart.
-    # Mirrors the field list update_admin_module accepts (admin_service). Missing three
-    # of them still let a restart overwrite an admin's edit, which is the same bug.
+    # admin change to module names or dependencies on restart.
     admin_editable = {
         "name",
         "description",
@@ -186,8 +148,6 @@ async def seed_modules() -> None:
         "frontendRoutes",
         "apiPrefix",
         "aiTools",
-        "availability",
-        "usageLimits",
         "isActive",
     }
     for module in DEFAULT_MODULES:

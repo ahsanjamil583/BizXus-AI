@@ -39,7 +39,7 @@ DEMO_SCRIPT = [
         "step": 2,
         "title": "One-click launch wizard",
         "route": "/dashboard/launch-wizard",
-        "goal": "Apply the Full Agent Demo profile and publish the business website.",
+        "goal": "Complete the business setup and submit the website for review.",
         "expectedResult": "Required modules are enabled and launch checklist is ready or clearly lists missing setup.",
     },
     {
@@ -229,15 +229,7 @@ def _build_flow_checks(context: dict[str, Any]) -> list[dict[str, Any]]:
     local_payment_enabled = any(bool(payment_settings.get(key)) for key in ["codEnabled", "manualEnabled", "jazzCashEnabled", "easyPaisaEnabled", "bankTransferEnabled"])
     report_delivery_ready = bool(report_settings.get("enabled") or report_settings.get("whatsappEnabled") or report_settings.get("smsEnabled"))
     whatsapp_ready = bool(whatsapp_settings.get("isConnected") or settings.whatsapp_provider == "mock") and _has_module(enabled, "whatsapp_agent")
-    plan_code = str(((tenant.get("settings") or {}).get("planCode") or "starter")).lower()
-    requires_ai_ordering = plan_code in {"growth", "scale"}
-    requires_full_agent = plan_code == "scale"
     required_modules = ["items", "website_builder", "analytics", "notifications"]
-    if requires_ai_ordering:
-        required_modules.extend(["customer_portal", "ai_chat", "payments"])
-    if requires_full_agent:
-        required_modules.extend(["whatsapp_agent", "owner_agent", "reports"])
-
     return [
         _score_check(
             "business_profile",
@@ -250,12 +242,12 @@ def _build_flow_checks(context: dict[str, Any]) -> list[dict[str, Any]]:
         ),
         _score_check(
             "module_stack",
-            "Package modules enabled",
+            "Core features enabled",
             all(_has_module(enabled, code) for code in required_modules),
             all(_has_module(enabled, code) for code in ["items", "website_builder"]),
-            "Required modules match the current package: Basic, AI Ordering, or Full Agent.",
+            "Core workspace features are enabled.",
             "/dashboard/modules",
-            evidence={"planCode": plan_code, "requiredModules": required_modules, "enabled": sorted(enabled)},
+            evidence={"requiredModules": required_modules, "enabled": sorted(enabled)},
         ),
         _score_check(
             "catalog_ready",
@@ -282,7 +274,7 @@ def _build_flow_checks(context: dict[str, Any]) -> list[dict[str, Any]]:
             _has_module(enabled, "ai_chat"),
             "Owner-uploaded knowledge documents should be active so the AI can answer business-specific questions.",
             "/dashboard/knowledge-base",
-            required=requires_ai_ordering,
+            required=False,
             evidence={"activeKnowledgeDocuments": counts["knowledgeDocuments"]},
         ),
         _score_check(
@@ -292,7 +284,7 @@ def _build_flow_checks(context: dict[str, Any]) -> list[dict[str, Any]]:
             _has_module(enabled, "ai_chat") and counts["sellableItems"] >= 1,
             "Customer can log in, ask the chatbot to bring/order an item, receive a draft, and confirm it.",
             "/customer/marketplace",
-            required=requires_ai_ordering,
+            required=False,
             evidence={"aiConversations": counts["aiConversations"], "transactions": counts["transactions"]},
         ),
         _score_check(
@@ -302,7 +294,7 @@ def _build_flow_checks(context: dict[str, Any]) -> list[dict[str, Any]]:
             _has_module(enabled, "ai_chat"),
             "Customer portal, public website, and WhatsApp should use the same traced agent tools for RAG, catalog search, draft order, stock, payment, report guard, and notifications.",
             "/dashboard/agent-tools",
-            required=requires_full_agent,
+            required=False,
             evidence={"aiEnabled": _has_module(enabled, "ai_chat"), "messagesWithToolCalls": counts["agentToolMessages"]},
         ),
         _score_check(
@@ -312,7 +304,7 @@ def _build_flow_checks(context: dict[str, Any]) -> list[dict[str, Any]]:
             settings.whatsapp_provider == "mock" and _has_module(enabled, "ai_chat"),
             "Business owner can connect/mock WhatsApp so the AI agent answers customer queries previously handled by a person.",
             "/dashboard/whatsapp-agent",
-            required=requires_full_agent,
+            required=False,
             evidence={"provider": settings.whatsapp_provider, "integrationRows": counts["whatsappIntegrations"], "connectedRows": counts["whatsappConnected"], "whatsappConversations": counts["whatsappConversations"]},
         ),
         _score_check(
@@ -322,7 +314,7 @@ def _build_flow_checks(context: dict[str, Any]) -> list[dict[str, Any]]:
             _has_module(enabled, "payments"),
             "COD/manual/JazzCash/EasyPaisa settings and inventory reservation/deduction flow are ready.",
             "/dashboard/payments",
-            required=requires_ai_ordering,
+            required=False,
             evidence={"paymentSettings": counts["paymentSettings"], "localPaymentEnabled": local_payment_enabled, "transactions": counts["transactions"]},
         ),
         _score_check(
@@ -332,7 +324,7 @@ def _build_flow_checks(context: dict[str, Any]) -> list[dict[str, Any]]:
             _has_module(enabled, "reports") or _has_module(enabled, "owner_agent"),
             "Owner can receive daily reports and ask business questions like low stock, sales, pending orders, and promotions.",
             "/dashboard/owner-agent",
-            required=requires_full_agent,
+            required=False,
             evidence={"reportSettings": counts["reportSettings"], "reportLogs": counts["reportLogs"], "ownerAgentMessages": counts["ownerAgentMessages"]},
         ),
         _score_check(

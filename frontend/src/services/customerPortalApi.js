@@ -30,6 +30,11 @@ export async function getCustomerChatState(tenantSlug) {
   return response.data.data;
 }
 
+export async function setCustomerChatContext(payload) {
+  const response = await apiClient.put("/customer/chat/context", payload);
+  return response.data.data;
+}
+
 export async function sendCustomerChatMessage(tenantSlug, payload) {
   const response = await apiClient.post(`/customer/businesses/${tenantSlug}/chat/messages`, payload);
   return response.data.data;
@@ -62,13 +67,13 @@ export async function addCartItem(payload) {
 
 // Cart lines are addressed by lineId, because one item can appear more than once with
 // different variants. An itemId still resolves, for carts created before lines had ids.
-export async function updateCartItem(lineRef, payload) {
-  const response = await apiClient.put(`/customer/cart/items/${lineRef}`, payload);
+export async function updateCartItem(lineRef, payload, { chatEdit = false } = {}) {
+  const response = await apiClient.put(`/customer/cart/items/${encodeURIComponent(lineRef)}`, payload, chatEdit ? { params: { chatEdit: true } } : undefined);
   return response.data.data;
 }
 
-export async function removeCartItem(lineRef) {
-  const response = await apiClient.delete(`/customer/cart/items/${lineRef}`);
+export async function removeCartItem(lineRef, { chatEdit = false } = {}) {
+  const response = await apiClient.delete(`/customer/cart/items/${encodeURIComponent(lineRef)}`, chatEdit ? { params: { chatEdit: true } } : undefined);
   return response.data.data;
 }
 
@@ -202,4 +207,29 @@ export async function getCustomerOrderReceiptLink(orderId) {
 export function orderReceiptUrl(receiptToken) {
   const base = import.meta.env.VITE_API_BASE_URL || "/api/v1";
   return `${base}/receipts/${receiptToken}`;
+}
+
+export async function getMarketplaceChatState() {
+  const response = await apiClient.get("/customer/chat");
+  return response.data.data;
+}
+
+export async function sendMarketplaceChatMessage(payload) {
+  const response = await apiClient.post("/customer/chat/messages", payload);
+  return response.data.data;
+}
+
+// Explicit customer actions, never model-executed payment or order writes.
+export async function addChatCartItem(slug, payload) {
+  return (await apiClient.post(`/customer/businesses/${encodeURIComponent(slug)}/chat/cart/items`, payload)).data.data;
+}
+export async function reviewChatCheckout(slug, payload) {
+  return (await apiClient.post(`/customer/businesses/${encodeURIComponent(slug)}/chat/checkout/review`, payload)).data.data;
+}
+export async function confirmChatCheckout(slug, payload) {
+  return (await apiClient.post(`/customer/businesses/${encodeURIComponent(slug)}/chat/checkout/confirm`, payload)).data.data;
+}
+
+export async function cancelCustomerChatPayment(id) {
+  return (await apiClient.post(`/customer/transactions/${encodeURIComponent(id)}/chat-payment/cancel`)).data.data;
 }

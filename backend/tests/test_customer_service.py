@@ -258,9 +258,7 @@ class SharedClaimingFunctionTests(unittest.IsolatedAsyncioTestCase):
         customers.find_one = find_one
         customers.insert_one = AsyncMock(return_value=MagicMock(inserted_id=ObjectId()))
         fake_db = type("FakeDb", (), {"customers": customers})()
-        with patch("app.services.customer_service.get_database", return_value=fake_db), patch(
-            "app.core.module_guard.ensure_tenant_module_usage_available", AsyncMock()
-        ):
+        with patch("app.services.customer_service.get_database", return_value=fake_db):
             await find_or_create_customer_from_transaction(
                 {"_id": ObjectId()},
                 customer_user_id=ObjectId(),
@@ -283,12 +281,3 @@ class SharedClaimingFunctionTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_verified_phone_may_claim(self):
         clauses = await self._captured_query(phone_verified=True)
         self.assertIn({"phone": "03001234567"}, clauses)
-
-    async def test_the_customer_cap_is_consulted_on_this_path_too(self):
-        """Guarding only manual creation meant orders walked straight past the cap."""
-        import inspect
-
-        from app.services import customer_service
-
-        source = inspect.getsource(customer_service.find_or_create_customer_from_transaction)
-        self.assertIn("ensure_tenant_module_usage_available", source)

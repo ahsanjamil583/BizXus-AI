@@ -8,8 +8,9 @@ import {
 import Joi from "joi";
 import { useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 
+import { useSetupNavigation } from "../../context/BusinessSetupContext.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useTenant } from "../../context/TenantContext.jsx";
 import { getPublicBusinessCategories } from "../../services/businessCategoryApi.js";
@@ -51,7 +52,9 @@ const emptyValues = {
 
 export function BusinessProfile() {
   const { user } = useAuth();
-  const { selectedTenant, refreshTenants, selectTenant } = useTenant();
+  const { state } = useLocation();
+  const setup = useSetupNavigation("business");
+  const { selectedTenant, refreshTenants, selectTenant, isLoadingTenants } = useTenant();
   const [categories, setCategories] = useState([]);
   const [serverMessage, setServerMessage] = useState("");
   const [serverError, setServerError] = useState("");
@@ -90,12 +93,12 @@ export function BusinessProfile() {
       setCurrentStep(Math.min(3, Math.max(1, savedStep)));
       return;
     }
-    form.reset({ ...emptyValues, phone: user?.phone || "", email: user?.email || "" });
+    form.reset({ ...emptyValues, name: state?.businessName || "", phone: user?.phone || "", email: user?.email || "" });
     setCurrentStep(Math.min(3, Math.max(1, Number(localStorage.getItem(stepStorageKey) || 1))));
     // Keyed on the tenant id, not the object: background refreshes return a new reference
     // and re-running the reset would wipe what the user is typing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedTenant?.id, stepStorageKey, user?.email, user?.phone]);
+  }, [selectedTenant?.id, stepStorageKey, user?.email, user?.phone, state?.businessName]);
 
   useEffect(() => {
     localStorage.setItem(stepStorageKey, String(currentStep));
@@ -152,20 +155,23 @@ export function BusinessProfile() {
       settings: { ...buildOnboardingSettings(stepOverride), languageMode: values.languageMode || "mixed" },
     };
     const saved = selectedTenant ? await updateTenant(selectedTenant.id, payload) : await createTenant(payload);
-    await refreshTenants();
     selectTenant(saved);
+    void refreshTenants({ background: true }).catch(() => {});
     return saved;
   }
 
-  async function submit(values) {
+  async function submit(values, event) {
     setServerError("");
     setServerMessage("");
     try {
       const saved = await saveBusiness(values, 3);
       localStorage.removeItem(stepStorageKey);
       setCurrentStep(3);
-      if (!selectedTenant) setJustFinished(true);
+      if (!selectedTenant && !setup.guided) setJustFinished(true);
       setServerMessage(saved.identityReview?.status === "pending" ? "Details saved. Your proposed business identity is awaiting admin review." : "Business details saved.");
+      if (setup.showContinue && event?.nativeEvent?.submitter?.value === "continue") {
+        setServerError(await setup.advance(saved));
+      }
     } catch (error) {
       setServerError(getApiErrorMessage(error, "We could not save your business. Please try again."));
     }
@@ -222,6 +228,10 @@ export function BusinessProfile() {
     ? "Update your details any time. Changes are saved as you go."
     : "Three short steps, about three minutes. We save your progress as you go.";
 
+  if (isLoadingTenants && !selectedTenant) {
+    return <p role="status" className="text-sm text-muted">Loading business details...</p>;
+  }
+
   /* ---------- Finished screen ---------- */
   if (justFinished && selectedTenant) {
     return (
@@ -257,7 +267,7 @@ export function BusinessProfile() {
         description={heroDescription}
         image={OWNER_IMAGES.profile}
         stats={[
-          { label: "Profile", value: `${percent}%` },
+          ...(!setup.guided ? [{ label: "Profile fields", value: `${percent}%` }] : []),
           { label: "Category", value: selectedCategory?.name || "Business" },
           { label: "Website", value: isLive ? "Live" : "Draft" },
         ]}
@@ -274,7 +284,7 @@ export function BusinessProfile() {
                 {isPublicStorefront(selectedTenant) ? "View live store" : "Preview Storefront"}
 </StorefrontLink>
             ) : null}
-            <div className="w-full min-w-44 max-w-xs">
+            {!setup.guided && <div className="w-full min-w-44 max-w-xs">
               <div className="mb-1.5 flex justify-between text-[11px] font-black uppercase tracking-[0.12em] text-slate-200 drop-shadow-[0_1px_4px_rgba(0,0,0,0.5)]">
                 <span>{selectedTenant ? "Completeness" : "Progress"}</span>
                 <span className="text-sky-300">{percent}%</span>
@@ -287,7 +297,7 @@ export function BusinessProfile() {
                   transition={{ duration: 0.6, ease: EASE }}
                 />
               </div>
-            </div>
+            </div>}
           </div>
         }
       />
@@ -490,21 +500,29 @@ export function BusinessProfile() {
                 Save and continue <ArrowRight size={15} />
               </button>
             ) : (
+              <div className="flex flex-wrap justify-end gap-2">
               <button
                 type="submit"
                 disabled={form.formState.isSubmitting}
                 className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-700 to-sky-500 px-5 py-2.5 text-sm font-bold text-white shadow-[0_12px_28px_-10px_rgba(29,78,216,0.6)] transition hover:brightness-110 active:scale-[0.98] disabled:opacity-60"
               >
-                {form.formState.isSubmitting ? "Saving..." : selectedTenant ? "Save and finish" : "Create my business"}
+                {form.formState.isSubmitting ? "Saving..." : selectedTenant ? "Save Changes" : "Create my business"}
                 <CheckCircle2 size={15} />
               </button>
+              {setup.showContinue && (
+                <button type="submit" value="continue" disabled={form.formState.isSubmitting}
+                  className="inline-flex items-center gap-2 rounded-xl bg-brand px-5 py-2.5 text-sm font-bold text-white disabled:opacity-60">
+                  Save &amp; Continue <ArrowRight size={15} />
+                </button>
+              )}
+              </div>
             )}
           </div>
         </motion.form>
 
         {/* Sidebar */}
         <aside className="space-y-4">
-          <motion.div
+          {!setup.guided && <motion.div
             className="rounded-2xl border border-line bg-white p-5 shadow-card"
             initial={reduce ? false : { opacity: 0, x: 18 }}
             animate={{ opacity: 1, x: 0 }}
@@ -524,7 +542,7 @@ export function BusinessProfile() {
                 <CheckCircle2 size={16} /> Nice work. Review and finish.
               </p>
             )}
-          </motion.div>
+          </motion.div>}
 
           {selectedTenant ? (
             <motion.div
@@ -640,7 +658,7 @@ function ReviewRow({ label, value, onEdit }) {
           {value || "Not added yet"}
         </div>
       </div>
-      <button type="button" onClick={onEdit} className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-bold text-brand transition hover:bg-blue-50">
+      <button type="button" onClick={onEdit} aria-label={`Edit ${label.toLowerCase()}`} className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-bold text-brand transition hover:bg-blue-50">
         <Pencil size={12} /> Edit
       </button>
     </div>

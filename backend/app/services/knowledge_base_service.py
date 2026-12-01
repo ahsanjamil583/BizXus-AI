@@ -18,6 +18,7 @@ from app.core.object_ids import parse_object_id, serialize_document
 from app.core.permissions import get_owned_tenant_or_403
 from app.db.mongodb import get_database
 from app.ai.agents.orchestrator_agent import run_customer_agent
+from app.services.knowledge_visibility import ALLOWED_AUDIENCES, OWNER_SOURCE_TYPES as VISIBILITY_OWNER_SOURCES, knowledge_visibility_status
 from app.services.rag_index_service import get_tenant_rag_status, reindex_tenant_knowledge
 from app.services.rag_vector_service import delete_knowledge_document_vectors, upsert_knowledge_document_vectors
 
@@ -81,6 +82,7 @@ async def _ensure_knowledge_access(tenant_id: str, user: dict) -> tuple[ObjectId
 
 def _owner_document_view(document: dict) -> dict:
     serialized = serialize_document(document)
+    serialized["visibilityStatus"] = knowledge_visibility_status(document)
     storage = (serialized.get("metadata") or {}).get("storage") or {}
     path = storage.get("url") or ""
     if path.startswith(f"/uploads/knowledge-base/{document.get('tenantId')}/"):
@@ -246,31 +248,55 @@ async def list_knowledge_documents(
     active_only: bool = False,
     page: int = 1,
     limit: int = 20,
+    visibility: str | None = None,
 ) -> dict:
     db = get_database()
     tenant_oid, tenant = await _ensure_knowledge_access(tenant_id, user)
     page = max(page, 1)
     limit = min(max(limit, 1), 100)
-    query: dict = {"tenantId": tenant_oid}
+    clauses: list[dict] = [{"tenantId": tenant_oid}]
     if source_type:
-        query["sourceType"] = source_type
+        clauses.append({"sourceType": source_type})
     if active_only:
-        query["isActive"] = True
+        clauses.append({"isActive": True})
+    if visibility == "unclassified":
+        clauses.append({"sourceType": {"$in": list(VISIBILITY_OWNER_SOURCES)}, "audience": {"$nin": list(ALLOWED_AUDIENCES)}})
+    elif visibility == "private":
+        clauses.append({"sourceType": {"$in": list(VISIBILITY_OWNER_SOURCES)}, "audience": "private"})
+    elif visibility == "customer":
+        clauses.append({
+            "$or": [
+                {"sourceType": {"$in": list(VISIBILITY_OWNER_SOURCES)}, "audience": "customer"},
+                {"sourceType": "tenant_profile", "sourceId": tenant_oid, "isActive": True},
+            ]
+        })
     if search:
         search = re.escape(search[:200])
-        query["$or"] = [
-            {"title": {"$regex": search, "$options": "i"}},
-            {"content": {"$regex": search, "$options": "i"}},
-            {"tags": {"$regex": search, "$options": "i"}},
-            {"metadata.fileName": {"$regex": search, "$options": "i"}},
-        ]
+        clauses.append({
+            "$or": [
+                {"title": {"$regex": search, "$options": "i"}},
+                {"content": {"$regex": search, "$options": "i"}},
+                {"tags": {"$regex": search, "$options": "i"}},
+                {"metadata.fileName": {"$regex": search, "$options": "i"}},
+            ]
+        })
 
+    query: dict = clauses[0] if len(clauses) == 1 else {"$and": clauses}
     total = await db.knowledge_documents.count_documents(query)
     cursor = db.knowledge_documents.find(query).sort("updatedAt", -1).skip((page - 1) * limit).limit(limit)
     documents = [_serialize_document_summary(document) async for document in cursor]
     owner_upload_count = await db.knowledge_documents.count_documents({"tenantId": tenant_oid, "sourceType": "owner_upload"})
     owner_text_count = await db.knowledge_documents.count_documents({"tenantId": tenant_oid, "sourceType": "owner_text"})
     system_count = await db.knowledge_documents.count_documents({"tenantId": tenant_oid, "sourceType": {"$nin": list(OWNER_SOURCE_TYPES)}})
+    unclassified_count = await db.knowledge_documents.count_documents(
+        {"tenantId": tenant_oid, "sourceType": {"$in": list(VISIBILITY_OWNER_SOURCES)}, "audience": {"$nin": list(ALLOWED_AUDIENCES)}}
+    )
+    customer_visible_count = await db.knowledge_documents.count_documents(
+        {"tenantId": tenant_oid, "sourceType": {"$in": list(VISIBILITY_OWNER_SOURCES)}, "audience": "customer"}
+    )
+    private_count = await db.knowledge_documents.count_documents(
+        {"tenantId": tenant_oid, "sourceType": {"$in": list(VISIBILITY_OWNER_SOURCES)}, "audience": "private"}
+    )
 
     return {
         "tenant": serialize_document(tenant),
@@ -279,6 +305,9 @@ async def list_knowledge_documents(
             "ownerUploadCount": owner_upload_count,
             "ownerTextCount": owner_text_count,
             "systemDocumentCount": system_count,
+            "unclassifiedCount": unclassified_count,
+            "customerVisibleCount": customer_visible_count,
+            "privateCount": private_count,
         },
         "pagination": {
             "page": page,
@@ -322,6 +351,7 @@ async def create_text_knowledge_document(tenant_id: str, payload, user: dict) ->
         "metadata": payload.metadata or {},
         "tags": _normalize_tags(payload.tags),
         "isActive": payload.isActive,
+        "audience": payload.audience,
         "createdByUserId": user["_id"],
         "updatedByUserId": user["_id"],
         "embeddingProvider": "none",
@@ -343,9 +373,11 @@ async def upload_knowledge_document(
     module_code: str = "ai_chat",
     tags: str | list[str] | None = None,
     is_active: bool = True,
+    audience: str = "private",
 ) -> dict:
     db = get_database()
     tenant_oid, tenant = await _ensure_knowledge_access(tenant_id, user)
+    resolved_audience = audience if audience in ALLOWED_AUDIENCES else "private"
     safe_name = _safe_file_name(file.filename or "knowledge-file")
     extension = Path(safe_name).suffix.lower()
     if extension not in ALLOWED_UPLOAD_EXTENSIONS:
@@ -386,6 +418,7 @@ async def upload_knowledge_document(
         },
         "tags": _normalize_tags(tags),
         "isActive": is_active,
+        "audience": resolved_audience,
         "createdByUserId": user["_id"],
         "updatedByUserId": user["_id"],
         "embeddingProvider": "none",
@@ -434,6 +467,9 @@ async def update_knowledge_document(tenant_id: str, document_id: str, payload, u
     if payload.isActive is not None:
         update["isActive"] = payload.isActive
         should_reindex = True
+    if payload.audience is not None:
+        update["audience"] = payload.audience
+        should_reindex = True
 
     await db.knowledge_documents.update_one({"_id": document_oid, "tenantId": tenant_oid}, {"$set": update})
     updated = await db.knowledge_documents.find_one({"_id": document_oid, "tenantId": tenant_oid})
@@ -442,6 +478,34 @@ async def update_knowledge_document(tenant_id: str, document_id: str, payload, u
     else:
         await _refresh_tenant_rag_summary(tenant_oid)
     return {"tenant": serialize_document(tenant), "document": _owner_document_view(updated)}
+
+
+async def classify_knowledge_documents(tenant_id: str, payload, user: dict) -> dict:
+    """Apply explicit owner-chosen visibility ('customer' or 'private') to owner documents."""
+    db = get_database()
+    tenant_oid, tenant = await _ensure_knowledge_access(tenant_id, user)
+    updated_documents = []
+    now = datetime.now(timezone.utc)
+
+    for entry in payload.classifications:
+        document_oid = parse_object_id(entry.documentId, "documentId")
+        document = await db.knowledge_documents.find_one({"_id": document_oid, "tenantId": tenant_oid})
+        if not document:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Knowledge document not found.")
+        if document.get("sourceType") not in OWNER_SOURCE_TYPES:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="System-generated knowledge visibility is managed by its source module.",
+            )
+        await db.knowledge_documents.update_one(
+            {"_id": document_oid, "tenantId": tenant_oid},
+            {"$set": {"audience": entry.audience, "updatedByUserId": user["_id"], "updatedAt": now}},
+        )
+        updated = await db.knowledge_documents.find_one({"_id": document_oid, "tenantId": tenant_oid})
+        updated = await _index_and_store_vector_state(updated)
+        updated_documents.append(_owner_document_view(updated))
+
+    return {"tenant": serialize_document(tenant), "documents": updated_documents}
 
 
 async def delete_knowledge_document(tenant_id: str, document_id: str, user: dict) -> dict:

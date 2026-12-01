@@ -40,11 +40,6 @@ export function humanize(value, fallback = "Unknown") {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-export const PLAN_LABELS = {
-  starter: "Basic",
-  growth: "AI Ordering",
-  scale: "Full Agent",
-};
 
 export const TENANT_STATUS_LABELS = {
   draft: "Draft",
@@ -70,9 +65,6 @@ export const ROLE_LABELS = {
   user: "Standard user",
 };
 
-export function planLabel(planCode) {
-  return PLAN_LABELS[planCode] || humanize(planCode, "Basic");
-}
 
 /* --------------------------------------------------------------- header -- */
 

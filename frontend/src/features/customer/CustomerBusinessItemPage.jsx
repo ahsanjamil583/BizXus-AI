@@ -1,20 +1,18 @@
 import { ProductImage } from "../../components/common/ProductImage.jsx";
+import { CustomFieldValues } from "../../components/dynamic/CustomFieldValues.jsx";
 import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useParams } from "react-router-dom";
 import {
   ArrowLeft,
   ArrowRight,
   Check,
   CheckCircle2,
   Clock,
-  CreditCard,
   Heart,
   Layers,
   MessageCircle,
   Minus,
-  Package,
   Plus,
-  ShieldCheck,
   ShoppingCart,
 } from "lucide-react";
 
@@ -26,13 +24,39 @@ import { getApiErrorMessage } from "../../services/apiError.js";
 // word than prose does, so a word-based limit truncates a spec sheet early and leaves an essay
 // running for a page.
 const DESCRIPTION_LIMIT = 320;
+const TYPE_LABELS = {
+  product: "Product",
+  service: "Service",
+  package: "Bundle",
+  digital_product: "Digital product",
+  raw_material: "Raw material",
+  asset: "Asset",
+};
+const UNIT_LABELS = { kg: "Kilogram", liter: "Litre" };
+const AVAILABILITY_LABELS = { in_stock: "In stock", low_stock: "Low stock", out_of_stock: "Out of stock" };
+
+function activeItemVariants(item) {
+  return (item?.variants || []).map((variant, index) => ({ variant, index }))
+    .filter(({ variant }) => variant.isActive !== false);
+}
+
+function displayLabel(value) {
+  const text = typeof value === "string" ? value.replaceAll("_", " ") : "";
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
 
 export function CustomerBusinessItemPage() {
   const { tenantSlug, itemId } = useParams();
+  return <CustomerItemDetails key={JSON.stringify([tenantSlug, itemId])} tenantSlug={tenantSlug} itemId={itemId} />;
+}
+
+function CustomerItemDetails({ tenantSlug, itemId }) {
+  const { hash } = useLocation();
   const [business, setBusiness] = useState(null);
   const [item, setItem] = useState(null);
   const [favorites, setFavorites] = useState([]);
   const [quantity, setQuantity] = useState(1);
+  const [imageIndex, setImageIndex] = useState(0);
   const [descriptionExpanded, setDescriptionExpanded] = useState(false);
   // Null means the item has no variants, or none has been picked yet.
   const [variantIndex, setVariantIndex] = useState(null);
@@ -40,6 +64,7 @@ export function CustomerBusinessItemPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    let current = true;
     async function load() {
       setError("");
       try {
@@ -47,23 +72,31 @@ export function CustomerBusinessItemPage() {
           getMarketplaceBusiness(tenantSlug),
           getMarketplaceItem(tenantSlug, itemId),
         ]);
+        if (!current) return;
         setBusiness(businessData);
         setItem(itemData);
-        const variants = itemData?.variants || [];
-        if (variants.length) {
-          const defaultIndex = variants.findIndex((variant) => variant.isDefault);
-          setVariantIndex(defaultIndex >= 0 ? defaultIndex : 0);
-        }
+        const available = activeItemVariants(itemData).filter(({ variant }) => variant.stockStatus !== "out_of_stock");
+        setVariantIndex((available.find(({ variant }) => variant.isDefault) || available[0])?.index ?? null);
         const favoriteData = await getCustomerFavorites();
-        setFavorites(favoriteData);
+        if (current) setFavorites(favoriteData);
       } catch (requestError) {
-        setError(getApiErrorMessage(requestError, "Unable to load item."));
+        if (current) setError(getApiErrorMessage(requestError, "Unable to load item."));
       }
     }
     load();
+    return () => { current = false; };
   }, [tenantSlug, itemId]);
 
+  // A structured chat card can open the existing validated purchase form.
+  // No cart write is performed merely by navigating here.
+  useEffect(() => {
+    if (hash === "#purchase" && item && business) {
+      document.getElementById("purchase")?.scrollIntoView({ block: "start" });
+    }
+  }, [hash, item, business]);
+
   async function handleAdd() {
+    if (!canAddToCart) return;
     setMessage("");
     setError("");
     try {
@@ -95,9 +128,14 @@ export function CustomerBusinessItemPage() {
     }
   }
 
-  const variants = item?.variants || [];
-  const selectedVariant = variantIndex !== null && variants[variantIndex] ? variants[variantIndex] : null;
+  const variants = activeItemVariants(item);
+  const selectedVariant = variants.find(({ index }) => index === variantIndex)?.variant;
+  const availability = variants.length ? selectedVariant?.stockStatus ?? "out_of_stock" : item?.stock?.status;
+  const canAddToCart = Boolean(item?.isSellable && availability !== "out_of_stock" && (!variants.length || selectedVariant));
   const displayPrice = selectedVariant?.price ?? item?.price;
+  const compareAtPrice = selectedVariant ? selectedVariant.compareAtPrice : item?.compareAtPrice;
+  const images = (item?.images || []).filter((photo) => photo?.url);
+  const selectedPhoto = images[imageIndex];
 
   // Long descriptions are the one place on this page that can run long enough to push the buy
   // panel off-screen on a phone. Collapsed by default, with the button stating the real length so
@@ -110,7 +148,7 @@ export function CustomerBusinessItemPage() {
       : description;
   // Hoisted out of the handler below, which previously re-derived this from the favourites array
   // on every render of the button and read it twice.
-  const isFavorite = favorites.some((favorite) => favorite.item?.id === itemId && favorite.tenant?.id === business.id);
+  const isFavorite = favorites.some((favorite) => favorite.item?.id === itemId && favorite.tenant?.id === business?.id);
 
   if (error && !item) {
     return (
@@ -170,33 +208,6 @@ export function CustomerBusinessItemPage() {
           Back to {business.name}
         </Link>
 
-        {/* The photograph is treated as a gallery piece rather than a thumbnail: it drifts, and it
-            slowly zooms on hover so the frame never reads as a flat screenshot. */}
-        <div className="group relative mt-5 overflow-hidden rounded-3xl border border-line bg-white shadow-lift">
-          <div className="shop-float-slow overflow-hidden">
-            <ProductImage
-              alt={item.name}
-              className="aspect-[4/3] w-full object-cover transition duration-700 group-hover:scale-105 sm:aspect-[16/10]"
-              src={item.images?.[0]?.url ? resolveUploadUrl(item.images[0].url) : undefined}
-            />
-          </div>
-
-          <div className="absolute bottom-4 left-4 flex flex-wrap gap-2">
-            {variants.length ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/95 px-3 py-1.5 text-[11px] font-bold text-ink shadow-sm backdrop-blur">
-                <Layers size={12} className="text-brand" />
-                {variants.length} {variants.length === 1 ? "option" : "options"}
-              </span>
-            ) : null}
-            {item.serviceDetails?.durationMinutes ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-ink/85 px-3 py-1.5 text-[11px] font-bold text-white backdrop-blur">
-                <Clock size={12} />
-                {item.serviceDetails.durationMinutes} min
-              </span>
-            ) : null}
-          </div>
-        </div>
-
         <div className="mt-7">
           <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-brand">
             {business.address?.city || business.name}
@@ -217,33 +228,55 @@ export function CustomerBusinessItemPage() {
           ) : null}
         </div>
 
-      {/* Three facts that answer the questions a shopper has at this point, rather than a
-          "Check details / Choose quantity / Add to cart" strip that never advanced. */}
-      <dl className="mt-7 grid gap-3 border-t border-line-soft pt-5 sm:grid-cols-3">
-        {[
-          { icon: Package, term: "Sold direct", detail: `Bought from ${business.name} itself, not a reseller.` },
-          { icon: CreditCard, term: "Pay your own way", detail: "Card, JazzCash, Easypaisa, bank or cash on delivery." },
-          { icon: ShieldCheck, term: "Nothing shared yet", detail: "The business only sees your details after you order." },
-        ].map((fact) => {
-          const Icon = fact.icon;
-          return (
-            <div key={fact.term} className="flex items-start gap-3">
-              <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-brand-50 text-brand">
-                <Icon size={15} strokeWidth={2} />
-              </span>
-              <div>
-                <dt className="text-sm font-bold text-ink">{fact.term}</dt>
-                <dd className="mt-0.5 text-xs leading-5 text-muted">{fact.detail}</dd>
+        {images.length ? (
+          <>
+            {/* The photograph is treated as a gallery piece rather than a thumbnail: it drifts, and it
+                slowly zooms on hover so the frame never reads as a flat screenshot. */}
+            <div className="group relative mt-5 overflow-hidden rounded-3xl border border-line bg-white shadow-lift">
+              <div className="shop-float-slow overflow-hidden">
+                <ProductImage
+                  alt={item.name}
+                  className="aspect-[4/3] w-full object-cover transition duration-700 group-hover:scale-105 sm:aspect-[16/10]"
+                  src={selectedPhoto ? resolveUploadUrl(selectedPhoto.url) : undefined}
+                />
+              </div>
+
+              <div className="absolute bottom-4 left-4 flex flex-wrap gap-2">
+                {variants.length ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-white/95 px-3 py-1.5 text-[11px] font-bold text-ink shadow-sm backdrop-blur">
+                    <Layers size={12} className="text-brand" />
+                    {variants.length} {variants.length === 1 ? "option" : "options"}
+                  </span>
+                ) : null}
+                {(item.itemType === "service" || item.isBookable) && item.serviceDetails?.durationMinutes > 0 ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-ink/85 px-3 py-1.5 text-[11px] font-bold text-white backdrop-blur">
+                    <Clock size={12} />
+                    {item.serviceDetails.durationMinutes} min
+                  </span>
+                ) : null}
               </div>
             </div>
-          );
-        })}
-      </dl>
+
+            {images.length > 1 ? (
+              <div className="mt-3 flex flex-wrap gap-2" aria-label="Product photos">
+                {images.map((photo, index) => (
+                  <button key={index} type="button" aria-label={"View photo " + (index + 1)} aria-pressed={index === imageIndex}
+                    className="overflow-hidden rounded-lg border border-line aria-pressed:border-brand"
+                    onClick={() => setImageIndex(index)}>
+                    <ProductImage src={resolveUploadUrl(photo.url)} alt="" className="h-14 w-16 object-cover" />
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </>
+        ) : null}
+
+        <ProductInformation item={item} selectedVariant={selectedVariant} availability={availability} />
       </div>
 
       {/* Sticky, so the price and the add-to-cart control stay reachable while someone reads a
           long description on a laptop. `top` matches the Shell's scroll padding. */}
-      <div className="lg:sticky lg:top-6">
+      <div id="purchase" className="scroll-mt-6 lg:sticky lg:top-6">
         <div className="rounded-2xl border border-line bg-white p-5 shadow-card">
             {message ? (
               <div className="mb-4 flex items-start gap-2 rounded-xl border border-approve-200 bg-approve-50 px-3 py-2.5 text-sm font-semibold text-approve-800">
@@ -262,6 +295,14 @@ export function CustomerBusinessItemPage() {
             <div className="mt-1 text-3xl font-black tracking-tight text-ink">
               {item.currency} {displayPrice}
             </div>
+            {compareAtPrice > displayPrice ? (
+              <p className="mt-1 text-sm text-muted"><span className="sr-only">Previous price </span><del>{item.currency} {compareAtPrice}</del></p>
+            ) : null}
+            {AVAILABILITY_LABELS[availability] ? (
+              <p className={availability === "out_of_stock" ? "mt-2 text-sm font-semibold text-red-700" : "mt-2 text-sm font-semibold text-ink"}>
+                {AVAILABILITY_LABELS[availability]}
+              </p>
+            ) : null}
             {selectedVariant?.name ? (
               <div className="mt-1.5 inline-flex items-center gap-1.5 rounded-full bg-brand-50 px-2.5 py-1 text-[11px] font-bold text-brand ring-1 ring-brand-100">
                 <Check size={12} strokeWidth={3} />
@@ -278,7 +319,7 @@ export function CustomerBusinessItemPage() {
                     covers the price you are choosing between, and the price per option is the
                     reason to be choosing at all. */}
                 <div className="grid gap-2" role="radiogroup" aria-labelledby="variant">
-                  {variants.map((variant, index) => {
+                  {variants.map(({ variant, index }) => {
                     const outOfStock = variant.stockStatus === "out_of_stock";
                     const selected = variantIndex === index;
                     return (
@@ -306,7 +347,7 @@ export function CustomerBusinessItemPage() {
                           <span className="truncate">{variant.name || `Option ${index + 1}`}</span>
                         </span>
                         <span className="shrink-0 text-xs font-bold">
-                          {outOfStock ? "Out of stock" : variant.price ? `${item.currency} ${variant.price}` : ""}
+                          {outOfStock ? "Out of stock" : variant.price != null ? `${item.currency} ${variant.price}` : ""}
                         </span>
                       </button>
                     );
@@ -318,6 +359,7 @@ export function CustomerBusinessItemPage() {
               </div>
             ) : null}
 
+            {item.isSellable ? <>
             <div className="mt-5">
               <label className="mb-2 block text-sm font-bold text-ink" htmlFor="quantity">
                 Quantity
@@ -355,10 +397,11 @@ export function CustomerBusinessItemPage() {
               </div>
             </div>
 
-            <button type="button" className="ui-btn-primary mt-5 w-full !py-3.5" onClick={handleAdd}>
+            <button type="button" className="ui-btn-primary mt-5 w-full !py-3.5 disabled:opacity-50" onClick={handleAdd} disabled={!canAddToCart}>
               <ShoppingCart size={16} />
               Add to cart
             </button>
+            </> : null}
 
             <div className="mt-2.5 grid grid-cols-2 gap-2.5">
               <button type="button" className="ui-btn-secondary !py-2.5 !text-xs" onClick={toggleFavorite}>
@@ -374,7 +417,7 @@ export function CustomerBusinessItemPage() {
             {business.enabledModuleCodes?.includes("ai_chat") ? (
               <Link
                 className="ui-btn-secondary mt-2.5 w-full !py-2.5 !text-xs"
-                to={`/customer/businesses/${tenantSlug}/chat`}
+                to={`/customer/businesses/${tenantSlug}/chat?item=${encodeURIComponent(itemId)}`}
               >
                 <MessageCircle size={14} />
                 Ask AI about this item
@@ -397,6 +440,49 @@ export function CustomerBusinessItemPage() {
             ) : null}
         </div>
       </div>
+    </section>
+  );
+}
+
+function ProductInformation({ item, selectedVariant, availability }) {
+  const service = item.itemType === "service" || item.isBookable ? item.serviceDetails : null;
+  const details = [
+    { key: "itemType", label: "Listing type", value: TYPE_LABELS[item.itemType] || displayLabel(item.itemType) },
+    { key: "category", label: "Category", value: item.categoryName },
+    { key: "sku", label: "SKU", value: selectedVariant?.sku || item.sku },
+    { key: "unit", label: "Unit", value: UNIT_LABELS[item.unit] || displayLabel(item.unit) },
+    { key: "stock", label: "Availability", value: AVAILABILITY_LABELS[availability] },
+    { key: "duration", label: "Service duration", value: service?.durationMinutes > 0 ? service.durationMinutes + " min" : null },
+    { key: "buffer", label: "Buffer time", value: service?.bufferMinutes > 0 ? service.bufferMinutes + " min" : null },
+    { key: "serviceMode", label: "Service mode", value: displayLabel(service?.deliveryMode) },
+    { key: "tags", label: "Tags", value: item.tags },
+    ...Object.entries(selectedVariant?.optionValues || {}).map(([label, value]) => ({
+      key: "option-" + label, label, value,
+    })),
+  ];
+
+  return (
+    <section className="mt-7 space-y-4 border-t border-line-soft pt-5" aria-labelledby="product-information">
+      <h2 id="product-information" className="text-xl font-bold text-ink">Product details</h2>
+      <CustomFieldValues entries={details} />
+      {item.customFieldDetails?.length ? (
+        <div className="space-y-2">
+          <h3 className="text-sm font-bold text-ink">Specifications</h3>
+          <CustomFieldValues entries={item.customFieldDetails} />
+        </div>
+      ) : null}
+      {item.bundleComponents?.length ? (
+        <div className="space-y-2">
+          <h3 className="text-sm font-bold text-ink">Included in this bundle</h3>
+          <ul className="list-disc space-y-1 pl-5 text-sm text-muted">
+            {item.bundleComponents.map((component, index) => (
+              <li key={index}>
+                {component.itemName}{component.quantity > 0 ? " × " + component.quantity : ""}{component.isOptional ? " (optional)" : ""}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </section>
   );
 }
