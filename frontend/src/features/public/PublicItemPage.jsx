@@ -2,16 +2,11 @@ import { ProductImage } from "../../components/common/ProductImage.jsx";
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
-import { CustomerPaymentInstructions } from "../../components/payments/CustomerPaymentInstructions.jsx";
-import { getDefaultPaymentMethod } from "../../components/payments/paymentMethods.js";
 import { WhatsAppAgentCta, WhatsAppAgentInfo } from "../../components/whatsapp/WhatsAppAgentCta.jsx";
-import { createPublicStripeCheckout, createPublicTransaction, getPublicBusiness, getPublicItem, resolveUploadUrl } from "../../services/publicWebsiteApi.js";
-import { capitalize, formatTransactionLabel, formatTransactionSuccess, transactionTypeOptions } from "../../utils/transaction.js";
-import { buildPublicSiteModel, inferItemTransactionType, PublicLoadingState, PublicUnavailableState, PublicWebsiteFrame } from "./publicWebsiteShared.jsx";
-import { SectionTitle } from "../../components/ui/SectionTitle.jsx";
+import { getPublicBusiness, getPublicItem, resolveUploadUrl } from "../../services/publicWebsiteApi.js";
+import { buildPublicSiteModel, PublicLoadingState, PublicTransactionSection, PublicUnavailableState, PublicWebsiteFrame } from "./publicWebsiteShared.jsx";
 import { CustomFieldValues } from "../../components/dynamic/CustomFieldValues.jsx";
-import { DynamicForm } from "../../components/dynamic/DynamicForm.jsx";
-import { getApiErrorMessage, getCustomFieldErrors } from "../../services/apiError.js";
+import { getApiErrorMessage } from "../../services/apiError.js";
 import { getPreviewBusiness, getPreviewItem } from "../../services/storefrontPreviewApi.js";
 import { ReadOnlyPreviewNotice, useStorefrontPreview } from "./storefrontPreviewContext.jsx";
 
@@ -24,10 +19,6 @@ function PublicItemContent({ tenantSlug, itemId }) {
   const isPreview = useStorefrontPreview();
   const [business, setBusiness] = useState(null);
   const [item, setItem] = useState(null);
-  const [customValues, setCustomValues] = useState({});
-  const [customErrors, setCustomErrors] = useState([]);
-  const [form, setForm] = useState({ customerName: "", customerPhone: "", customerEmail: "", quantity: 1, notes: "", transactionType: "auto", paymentMethod: "" });
-  const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(true);
 
@@ -52,47 +43,6 @@ function PublicItemContent({ tenantSlug, itemId }) {
     }
     load();
   }, [isPreview, tenantSlug, itemId]);
-
-  const transactionFields = business?.transactionCustomFields || [];
-  const activeRequestType = form.transactionType === "auto" ? inferItemTransactionType(item) : form.transactionType;
-  const canPay = Boolean(item) && ["order", "booking_request"].includes(activeRequestType);
-  const paymentMethod = canPay ? form.paymentMethod || getDefaultPaymentMethod(business?.paymentOptions || {}) : null;
-
-  async function submit(event) {
-    event.preventDefault();
-    if (isPreview || !item) return;
-    setCustomErrors([]);
-    setError("");
-    setMessage("");
-    try {
-      const transaction = await createPublicTransaction(tenantSlug, {
-        customerName: form.customerName,
-        customerPhone: form.customerPhone,
-        customerEmail: form.customerEmail,
-        transactionType: form.transactionType,
-        paymentMethod,
-        // Clamped like the customer pages; the API caps a line at 99 and rejects 0.
-        items: [{ itemId, quantity: Math.max(1, Math.min(99, Math.floor(Number(form.quantity) || 1))) }],
-        fulfillment: { type: "none", address: {} },
-        notes: form.notes,
-        customFields: customValues,
-      });
-      if (paymentMethod === "stripe_test") {
-        setMessage("Opening Stripe Checkout...");
-        const checkout = await createPublicStripeCheckout(tenantSlug, transaction.id, { orderAccessToken: transaction.paymentAccessToken });
-        if (checkout.checkoutUrl) {
-          window.location.href = checkout.checkoutUrl;
-          return;
-        }
-      }
-      setMessage(formatTransactionSuccess(transaction));
-      setCustomValues({});
-    } catch (requestError) {
-      const fieldErrors = getCustomFieldErrors(requestError);
-      setCustomErrors(fieldErrors);
-      setError(fieldErrors.length ? "Check the highlighted fields." : getApiErrorMessage(requestError, "Unable to submit request."));
-    }
-  }
 
   if (isLoading) return <PublicLoadingState label="Loading item..." />;
   if (error && !item) {
@@ -128,34 +78,12 @@ function PublicItemContent({ tenantSlug, itemId }) {
               </div>
             ) : null}
           </div>
-          {isPreview ? <ReadOnlyPreviewNotice /> : <form className="h-fit space-y-3 rounded-[28px] border border-black/5 bg-white/92 p-5 shadow-card" onSubmit={submit}>
-            <SectionTitle>{capitalize(formatTransactionLabel(activeRequestType))} this item</SectionTitle>
-            {message ? <div className="rounded-xl border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700">{message}</div> : null}
-            {error ? <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div> : null}
-            <input className="form-input" required placeholder="Your name" value={form.customerName} onChange={(event) => setForm((current) => ({ ...current, customerName: event.target.value }))} />
-            <input className="form-input" required placeholder="Phone" value={form.customerPhone} onChange={(event) => setForm((current) => ({ ...current, customerPhone: event.target.value }))} />
-            <input className="form-input" placeholder="Email" value={form.customerEmail} onChange={(event) => setForm((current) => ({ ...current, customerEmail: event.target.value }))} />
-            <select className="form-input" value={form.transactionType} onChange={(event) => setForm((current) => ({ ...current, transactionType: event.target.value }))}>
-              {transactionTypeOptions.filter((option) => option.value !== "booking_request" || inferItemTransactionType(item) === "booking_request").map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </select>
-            <input className="form-input" min="1" type="number" value={form.quantity} onChange={(event) => setForm((current) => ({ ...current, quantity: event.target.value }))} />
-            {canPay ? (
-              <CustomerPaymentInstructions
-                compact
-                options={business?.paymentOptions || {}}
-                selectedMethod={paymentMethod}
-                onChange={(value) => setForm((current) => ({ ...current, paymentMethod: value }))}
-              />
-            ) : null}
-            {transactionFields.length ? (
-              <DynamicForm fields={transactionFields} values={customValues} onChange={setCustomValues} errors={customErrors} columns="single" />
-            ) : null}
-            <textarea className="form-input min-h-24" placeholder="Notes" value={form.notes} onChange={(event) => setForm((current) => ({ ...current, notes: event.target.value }))} />
-            <button className="w-full rounded-xl px-4 py-2 text-sm font-semibold text-white" style={{ backgroundColor: siteModel.theme.accent }}>
-              Submit {capitalize(formatTransactionLabel(activeRequestType))}
-            </button>
+          {isPreview ? <ReadOnlyPreviewNotice /> : <div className="space-y-3">
+            <PublicTransactionSection
+              tenantSlug={tenantSlug} business={business} items={[item]} initialItemId={item.id}
+              theme={siteModel.theme} headline="Request this item" description="Choose your options and provide your contact details."
+              compact
+            />
             <WhatsAppAgentCta
               agent={business.whatsappAgent}
               className="w-full"
@@ -163,7 +91,7 @@ function PublicItemContent({ tenantSlug, itemId }) {
               themeColor="#16a34a"
             />
             <WhatsAppAgentInfo agent={business.whatsappAgent} />
-          </form>}
+          </div>}
         </div>
       </section>
     </PublicWebsiteFrame>

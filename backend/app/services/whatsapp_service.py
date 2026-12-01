@@ -432,7 +432,7 @@ async def process_whatsapp_inbound(
     )
 
     language_mode = detect_language_mode(message_text)
-    await save_message(conversation, tenant["_id"], "customer", message_text, intent="whatsapp_inbound", confidence=1.0)
+    customer_message = await save_message(conversation, tenant["_id"], "customer", message_text, intent="whatsapp_inbound", confidence=1.0)
     raw_history = await load_conversation_messages(conversation["_id"])
     _, recent_messages, _ = await sanitize_customer_messages(raw_history, tenant["_id"])
 
@@ -485,6 +485,7 @@ async def process_whatsapp_inbound(
                 channel="whatsapp",
                 conversation=conversation,
                 phone=normalized_phone,
+                current_message_id=customer_message["_id"],
             )
             ai_text = turn["reply"]
             draft_order = turn["draftOrder"]
@@ -527,7 +528,7 @@ async def process_whatsapp_inbound(
         {
             "$set": {
                 **conversation_updates,
-                "languageDetected": language_mode,
+                "languageDetected": reply_meta.get("languageMode", language_mode),
                 "pendingOrderDraft": draft_order,
                 "summary": ai_text,
                 "lastIntent": reply_meta["intent"],

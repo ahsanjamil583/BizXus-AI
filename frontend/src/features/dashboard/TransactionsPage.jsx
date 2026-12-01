@@ -160,12 +160,7 @@ function TenantTransactionsPage({ selectedTenant }) {
     setError("");
     setMessage("");
     try {
-      const currentDraft = drafts[transactionId] || {};
-      const payload = {
-        ...currentDraft,
-        status: newStatus,
-      };
-      const updated = await updateTenantTransaction(selectedTenant.id, transactionId, payload);
+      const updated = await updateTenantTransaction(selectedTenant.id, transactionId, { status: newStatus });
       setTransactions((current) => current.map((t) => (t.id === transactionId ? updated : t)));
       setDrafts((current) => ({
         ...current,
@@ -186,12 +181,14 @@ function TenantTransactionsPage({ selectedTenant }) {
 
   async function saveTransaction(transactionId) {
     const draft = drafts[transactionId];
-    if (!draft || !selectedTenant?.id) return;
+    const original = transactions.find(transaction => transaction.id === transactionId);
+    if (!draft || !original || !selectedTenant?.id) return;
     setSavingId(transactionId);
     setMessage("");
     setError("");
     try {
-      const updated = await updateTenantTransaction(selectedTenant.id, transactionId, draft);
+      const changes = Object.fromEntries(Object.entries(draft).filter(([field, value]) => value !== (original[field] || "")));
+      const updated = await updateTenantTransaction(selectedTenant.id, transactionId, changes);
       setTransactions((current) => current.map((t) => (t.id === transactionId ? updated : t)));
       setDrafts((current) => ({
         ...current,
@@ -595,7 +592,7 @@ function TenantTransactionsPage({ selectedTenant }) {
 
                     {/* Quick Action Button for Shop Owners */}
                     <div className="flex items-center gap-2">
-                      {isPending ? (
+                      {isPending && transaction.statusOptions?.includes("confirmed") ? (
                         <button
                           type="button"
                           disabled={isSavingThis}
@@ -604,7 +601,7 @@ function TenantTransactionsPage({ selectedTenant }) {
                         >
                           <Check size={14} /> Accept Order
                         </button>
-                      ) : transaction.status === "confirmed" ? (
+                      ) : transaction.status === "confirmed" && transaction.statusOptions?.includes("completed") ? (
                         <button
                           type="button"
                           disabled={isSavingThis}
@@ -714,7 +711,7 @@ function TenantTransactionsPage({ selectedTenant }) {
                                 onChange={(e) => updateDraft(transaction.id, "status", e.target.value)}
                                 className="mt-1 w-full rounded-xl border border-line bg-white px-3 py-2 text-xs font-semibold text-ink outline-none"
                               >
-                                {["pending", "confirmed", "processing", "ready", "completed", "cancelled"].map((st) => (
+                                {(transaction.statusOptions || [transaction.status]).map((st) => (
                                   <option key={st} value={st}>{capitalize(st.replace("_", " "))}</option>
                                 ))}
                               </select>
@@ -728,7 +725,7 @@ function TenantTransactionsPage({ selectedTenant }) {
                                 onChange={(e) => updateDraft(transaction.id, "paymentStatus", e.target.value)}
                                 className="mt-1 w-full rounded-xl border border-line bg-white px-3 py-2 text-xs font-semibold text-ink outline-none"
                               >
-                                {["unpaid", "partially_paid", "paid", "refunded"].map((pst) => (
+                                {(transaction.paymentStatusOptions || [transaction.paymentStatus]).map((pst) => (
                                   <option key={pst} value={pst}>{capitalize(pst.replace("_", " "))}</option>
                                 ))}
                               </select>

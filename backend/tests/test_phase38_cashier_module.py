@@ -24,7 +24,8 @@ from app.services.cashier_order_service import (
 )
 from app.services.cashier_service import DEFAULT_CASHIER_PERMISSIONS, normalize_cashier_permissions
 from app.services.order_import_service import (
-    _fingerprint,
+    _import_identity,
+    _sheet_identity,
     _parse_rows,
     import_column_guide,
     map_order_status,
@@ -271,15 +272,21 @@ class ImportParsingTests(unittest.TestCase):
 
 
 class ImportDuplicateTests(unittest.TestCase):
-    def test_the_fingerprint_ignores_formatting_of_name_and_phone(self):
-        first = {"orderDate": "2025-03-18T00:00:00+00:00", "customerName": " Sara  Khan ", "customerPhone": "+92 300 1234567", "totalAmount": 3500}
-        second = {"orderDate": "2025-03-18", "customerName": "sara khan", "customerPhone": "923001234567", "totalAmount": 3500.0}
-        self.assertEqual(_fingerprint(first), _fingerprint(second))
+    def test_same_sheet_rows_have_distinct_identities(self):
+        from app.schemas.cashier_schema import ImportRowPayload
 
-    def test_a_different_amount_is_a_different_order(self):
-        base = {"orderDate": "2025-03-18", "customerName": "Sara", "customerPhone": "03001234567", "totalAmount": 3500}
-        other = {**base, "totalAmount": 3600}
-        self.assertNotEqual(_fingerprint(base), _fingerprint(other))
+        first = ImportRowPayload(rowNumber=2, items=[{"name": "Shirt"}])
+        second = first.model_copy(update={"rowNumber": 3})
+        tenant_id = ObjectId()
+        sheet = _sheet_identity([first, second])
+        self.assertEqual(sheet, _sheet_identity([second, first]))
+        self.assertNotEqual(_import_identity(tenant_id, "", sheet, 0), _import_identity(tenant_id, "", sheet, 1))
+
+    def test_number_identifies_sale_across_sheets_and_is_tenant_scoped(self):
+        tenant_id = ObjectId()
+        order_id = _import_identity(tenant_id, "inv-10", "first-sheet", 0)
+        self.assertEqual(order_id, _import_identity(tenant_id, "inv-10", "second-sheet", 5))
+        self.assertNotEqual(order_id, _import_identity(ObjectId(), "inv-10", "first-sheet", 0))
 
 
 class CashierAuthBoundaryTests(unittest.IsolatedAsyncioTestCase):
@@ -420,7 +427,7 @@ class CashierShortPaymentTests(unittest.TestCase):
 
         from app.services import cashier_order_service
 
-        source = inspect.getsource(cashier_order_service.create_cashier_order)
+        source = inspect.getsource(cashier_order_service._record_cashier_sale)
         self.assertIn("shortfall", source)
         self.assertIn("is less than the order total", source)
 

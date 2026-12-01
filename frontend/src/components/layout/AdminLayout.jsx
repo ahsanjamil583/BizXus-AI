@@ -1,4 +1,4 @@
-import { Boxes, CreditCard, FileText, LayoutDashboard, LogOut, ShieldCheck, SquareStack, Tags, Users } from "lucide-react";
+import { Boxes, Cpu, CreditCard, FileText, LayoutDashboard, LogOut, ShieldCheck, SquareStack, Tags, Users } from "lucide-react";
 import { Shell } from "./Shell.jsx";
 import { useEffect, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
@@ -23,6 +23,7 @@ const navItems = [
   { to: "/admin/reports", label: "Reports", icon: FileText, section: "Monitoring" },
   { to: "/admin/business-categories", label: "Categories", icon: Tags, section: "Configuration" },
   { to: "/admin/modules", label: "Modules", icon: SquareStack, section: "Configuration" },
+  { to: "/admin/ai-models", label: "AI Model Settings", icon: Cpu, section: "Configuration" },
 ];
 
 const navSections = [

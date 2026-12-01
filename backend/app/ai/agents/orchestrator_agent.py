@@ -26,13 +26,13 @@ from app.ai.agents.basket import CartBasket
 from app.ai.agents.shopping_references import BROWSE, ReferenceResolution, reference_search_terms, resolve_shopping_references
 from app.ai.agents.state import AgentRunState
 from app.ai.agents.tools import (
+    MAX_RANKED_ITEMS,
     OWNER_CHANNELS,
     build_agent_meta,
     build_draft_order,
     build_rag_sources,
     classify_message_intent,
     clean_customer_reply,
-    detect_language_mode,
     extract_budget_constraint,
     generate_agent_response,
     hydrate_tenant_category,
@@ -40,7 +40,10 @@ from app.ai.agents.tools import (
     rank_matching_items,
     retrieve_sellable_items,
     retrieve_tenant_knowledge,
+    resolve_reply_language,
     run_safety_guard,
+    search_catalog_outside_window,
+    search_catalog_typos_outside_window,
     select_catalog_for_prompt,
     summarize_notification_tool,
     summarize_payment_tool,
@@ -502,8 +505,8 @@ def _basket_reply(state, *, checkout_on_cart=False) -> str:
     if intent == "checkout":
         if checkout_on_cart and not basket.get("isEmpty", True):
             parts.append("Open Cart & Checkout to enter your details and place the order.")
-        elif readiness.get("canCheckout"):
-            parts.append("Everything is ready. Confirm below to place the order and complete payment.")
+        elif state.channel == "website" and not basket.get("isEmpty", True):
+            parts.append("I’ll check the items in your saved cart for checkout.")
         elif readiness.get("missing"):
             parts.append("Before I can place it: " + " ".join(readiness["missing"]))
 
@@ -522,7 +525,7 @@ async def run_customer_agent(
     conversation: dict[str, Any] | None = None,
     shopping_context: ShoppingContext | None = None,
 ) -> dict[str, Any]:
-    """Run the phase-23 agent tool layer.
+    """Run one turn with history containing only earlier messages.
 
     This is a deterministic, LangGraph-ready orchestration layer. It separates
     the previous single-service AI flow into explicit tools/agents:
@@ -546,9 +549,10 @@ async def run_customer_agent(
     recent_messages = recent_messages or []
     effective_message = user_message
     if is_short_confirmation(user_message):
-        previous_customer_messages = [message.get("messageText", "") for message in recent_messages[:-1] if message.get("sender") == "customer"]
-        if previous_customer_messages:
-            effective_message = f"{previous_customer_messages[-1]} {user_message}"
+        previous = next((message.get("messageText", "") for message in reversed(recent_messages)
+                         if message.get("sender") == "customer"), "")
+        if previous:
+            effective_message = f"{previous} {user_message}"
 
     state = AgentRunState(tenant=tenant, userMessage=user_message, recentMessages=recent_messages, channel=channel, shoppingContext=shopping_context)
 
@@ -560,7 +564,7 @@ async def run_customer_agent(
         output_data={"category": (state.tenant.get("categoryConfig") or {}).get("name", "")},
     )
 
-    state.languageMode = detect_language_mode(user_message)
+    state.languageMode = resolve_reply_language(user_message, recent_messages, state.tenant)
     state.add_event(
         agent="language_agent",
         tool="language_detector",
@@ -582,9 +586,8 @@ async def run_customer_agent(
         focused = shopping_context.focused_item
         if all(item["_id"] != focused["_id"] for item in state.items):
             state.items.append(focused)
-    state.matchedItems = rank_matching_items(effective_message, state.items)
-    reference = None
-    if shopping_context and state.safety.get("allowed", True) and not state.safety.get("needsCarefulReply"):
+    can_search = state.safety.get("allowed", True) and not state.safety.get("needsCarefulReply")
+    if shopping_context and can_search:
         # Rehydrate saved references even when the bounded catalog browse window does
         # not contain them. Only active public items in this tenant are eligible.
         from bson import ObjectId
@@ -597,41 +600,20 @@ async def run_customer_agent(
         if missing:
             state.items.extend(await get_database().items.find({**MARKETPLACE_ITEM_QUERY,
                 "tenantId": state.tenant["_id"], "_id": {"$in": missing}}).to_list(length=13))
-        # The standard browse window is bounded. If it is full, query MongoDB for
-        # name/description/tag terms or budget constraints so products past #150 are never missed.
-        terms = reference_search_terms(user_message)
-        if len(state.items) >= 150:
-            budget = extract_budget_constraint(user_message)
-            extra_filter: dict[str, Any] = {
-                **MARKETPLACE_ITEM_QUERY,
-                "tenantId": state.tenant["_id"],
-                "_id": {"$nin": [item["_id"] for item in state.items]},
-            }
-            or_clauses: list[dict[str, Any]] = []
-            if terms:
-                rx = r"\b(?:" + "|".join(re.escape(term) for term in terms) + r")\w*\b"
-                or_clauses.extend([
-                    {"name": {"$regex": rx, "$options": "i"}},
-                    {"description": {"$regex": rx, "$options": "i"}},
-                    {"tags": {"$regex": rx, "$options": "i"}},
-                ])
-            price_cond: dict[str, float] = {}
-            if budget.get("maxPrice") is not None:
-                price_cond["$lt" if budget.get("maxPriceExclusive") else "$lte"] = float(budget["maxPrice"])
-            if budget.get("minPrice") is not None:
-                price_cond["$gt" if budget.get("minPriceExclusive") else "$gte"] = float(budget["minPrice"])
-            if price_cond:
-                extra_filter["$or"] = [{"price": price_cond}, {"variants": {"$elemMatch": {"isActive": {"$ne": False}, "price": price_cond}}}]
-            if or_clauses:
-                if "$or" in extra_filter:
-                    extra_filter["$and"] = [{"$or": extra_filter.pop("$or")}, {"$or": or_clauses}]
-                else:
-                    extra_filter["$or"] = or_clauses
-            if terms or price_cond:
-                extra = await get_database().items.find(extra_filter).to_list(length=150)
-                if extra:
-                    state.items.extend(extra)
-                    state.matchedItems = rank_matching_items(effective_message, state.items)
+    search_live_catalog = can_search and channel not in OWNER_CHANNELS
+    terms = reference_search_terms(effective_message) if search_live_catalog else []
+    if search_live_catalog:
+        state.items.extend(await search_catalog_outside_window(
+            state.tenant["_id"], state.items, terms,
+            extract_budget_constraint(effective_message),
+        ))
+    state.matchedItems = rank_matching_items(effective_message, state.items)
+    if terms and all(item.get("agentFuzzyMatch") for item in state.matchedItems):
+        typo_matches = await search_catalog_typos_outside_window(state.tenant["_id"], state.items, terms)
+        state.items.extend(typo_matches)
+        state.matchedItems = [*state.matchedItems, *typo_matches][:MAX_RANKED_ITEMS]
+    reference = None
+    if shopping_context and can_search:
         reference = resolve_shopping_references(user_message, shopping_context, state.items, state.matchedItems,
             language=state.languageMode, is_confirmation=is_short_confirmation(user_message))
         if (is_short_confirmation(user_message) and shopping_context.comparison_item_ids
@@ -697,7 +679,7 @@ async def run_customer_agent(
     # inherit the items of the turn before it.
     state.draftOrder = (
         build_draft_order(state.tenant, effective_message, state.matchedItems, state.intentProfile)
-        if not checkout_on_cart and state.safety.get("allowed", True) and not reference_reply
+        if channel != "website" and not checkout_on_cart and state.safety.get("allowed", True) and not reference_reply
         else {}
     )
     if state.channel not in OWNER_CHANNELS:
@@ -769,7 +751,7 @@ async def run_customer_agent(
             state.basket, state.basketPlan, state.basketActions, state.pendingConfirmation = await _run_basket_step(
                 basket, user_message, state.matchedItems, pending_confirmation, outcome
             )
-        if not checkout_on_cart:
+        if not checkout_on_cart and channel != "website":
             from app.services.category_config_service import tenant_fulfillment_rules
             allowed_fulfillment = tenant_fulfillment_rules(state.tenant).get("allowedTypes") or ["none"]
 
@@ -826,7 +808,7 @@ async def run_customer_agent(
                 "lineCount": state.basket.get("lineCount", 0),
             },
         )
-        if not checkout_on_cart:
+        if not checkout_on_cart and channel != "website":
             state.add_event(
                 agent="checkout_agent",
                 tool="checkout_readiness_tool",
@@ -903,7 +885,7 @@ async def run_customer_agent(
             state.languageMode,
             state.intentProfile,
             state.knowledgeDocs,
-            state.draftOrder,
+            {} if channel == "whatsapp" and basket is not None else state.draftOrder,
             state.matchedItems,
             state.safety,
             all_items=state.items,
@@ -913,7 +895,7 @@ async def run_customer_agent(
             # A blocked turn that also dropped an outstanding question: the customer gets
             # the refusal AND is told the question is gone, rather than one or the other.
             state.replyText = f"{state.replyText} {basket_reply}".strip()
-        if channel == "whatsapp" and basket is not None and state.safety.get("allowed", True):
+        if channel in {"website", "whatsapp"} and basket is not None and state.safety.get("allowed", True):
             from app.services.whatsapp_ordering_service import ground_model_reply
 
             state.replyText = ground_model_reply(state.replyText, state.basket)

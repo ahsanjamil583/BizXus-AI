@@ -23,7 +23,8 @@ export function getGuestChatPayment(slug, storage) {
 }
 export function rememberGuestChatPayment(slug, order, storage) {
   if (!order?.id || !order?.paymentAccessToken) throw new Error("Missing guest order payment reference.");
-  const value = { id: order.id, token: order.paymentAccessToken, number: order.transactionNumber || order.id, type: order.transactionType };
+  const value = { id: order.id, token: order.paymentAccessToken, number: order.transactionNumber || order.id, type: order.transactionType,
+    ...(order.chatCheckout === false ? { canCancel: false } : {}) };
   try { (storage || globalThis.sessionStorage).setItem(key(slug), JSON.stringify(value)); } catch { /* In-memory retry remains available. */ }
   return value;
 }

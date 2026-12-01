@@ -17,6 +17,9 @@ What is specific to a counter sale:
 
 from __future__ import annotations
 
+import hashlib
+import json
+import logging
 import re
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -26,17 +29,19 @@ from bson import ObjectId
 from fastapi import HTTPException, status
 
 from app.core.object_ids import parse_object_id, serialize_document
+from app.db.atomic_checkout import atomic_checkout
 from app.db.mongodb import get_database
 from app.services.business_notification_service import create_business_notification
 from app.services.cashier_service import get_cashier_context, normalize_cashier_permissions
 from app.services.custom_field_service import validate_custom_values_for_tenant_oid
 from app.services.customer_service import sync_customer_stats_for_transaction
-from app.services.inventory_service import deduct_transaction_stock, reserve_transaction_stock
+from app.services.inventory_service import deduct_transaction_stock, notify_transaction_low_stock, reserve_transaction_stock
 from app.services.localization_service import normalize_optional_email, normalize_optional_pk_phone_or_blank
 from app.services.order_validation_service import normalize_notes
 from app.services.smart_order_service import MAX_LINE_QUANTITY, build_transaction_line
 from app.services.transaction_number_service import generate_transaction_number
 
+logger = logging.getLogger(__name__)
 CASHIER_SOURCE = "cashier"
 
 # What the till can take. These are deliberately not the customer-facing gateway codes:
@@ -160,7 +165,7 @@ def _compute_pricing(subtotal: float, payload, permissions: dict) -> dict:
     }
 
 
-async def _resolve_cashier_lines(tenant_oid: ObjectId, requested_items: list, permissions: dict) -> tuple[list[dict], float, list[dict]]:
+async def _resolve_cashier_lines(tenant_oid: ObjectId, requested_items: list, permissions: dict, *, session=None) -> tuple[list[dict], float, list[dict]]:
     """Turn the entry form's rows into transaction lines.
 
     Catalog lines reuse ``build_transaction_line`` so pricing, variant resolution and the
@@ -218,7 +223,8 @@ async def _resolve_cashier_lines(tenant_oid: ObjectId, requested_items: list, pe
                 "_id": parse_object_id(item_id, "itemId"),
                 "tenantId": tenant_oid,
                 "status": "active",
-            }
+            },
+            **({"session": session} if session is not None else {}),
         )
         if not item:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Line {index + 1}: that catalog item is no longer available.")
@@ -266,9 +272,36 @@ async def create_cashier_order(account: dict, payload) -> dict:
     db = get_database()
     cashier, tenant = await get_cashier_context(account)
     tenant_oid = tenant["_id"]
-    permissions = normalize_cashier_permissions(cashier.get("permissions"))
+    attempt_id = getattr(payload, "attemptId", "")
+    order_id = ObjectId()
+    request_digest = ""
+    if attempt_id:
+        order_id = ObjectId(hashlib.sha256(f"{tenant_oid}:{account['_id']}:{attempt_id}".encode()).hexdigest()[:24])
+        request_digest = hashlib.sha256(
+            json.dumps(payload.model_dump(mode="json", exclude={"attemptId"}), sort_keys=True).encode()
+        ).hexdigest()
+    query = {"_id": order_id, "tenantId": tenant_oid, "source": CASHIER_SOURCE, "cashier.userId": account["_id"]}
 
-    lines, subtotal, warnings = await _resolve_cashier_lines(tenant_oid, payload.items, permissions)
+    async def save(session):
+        previous = await db.transactions.find_one(query, session=session)
+        if previous:
+            if previous.get("cashierRequestDigest") != request_digest:
+                raise HTTPException(409, "This checkout attempt already belongs to another sale. Open its receipt before starting another sale.")
+            return previous, previous.get("cashierWarnings", []), False
+        return await _record_cashier_sale(db, cashier, tenant_oid, account, payload, order_id, request_digest, session)
+
+    transaction, warnings, created = await atomic_checkout(db, save)
+    if created:
+        try:
+            await _after_cashier_sale(tenant, cashier, transaction)
+        except Exception:
+            logger.exception("Post-sale steps failed for %s.", transaction.get("transactionNumber"))
+    return {"order": cashier_order_view(transaction), "warnings": warnings}
+
+
+async def _record_cashier_sale(db, cashier, tenant_oid, account, payload, order_id, request_digest, session):
+    permissions = normalize_cashier_permissions(cashier.get("permissions"))
+    lines, subtotal, warnings = await _resolve_cashier_lines(tenant_oid, payload.items, permissions, session=session)
     pricing = _compute_pricing(subtotal, payload, permissions)
     payment_method = _normalize_payment_method(payload.paymentMethod)
     service_type = _normalize_service_type(payload.serviceType)
@@ -286,13 +319,16 @@ async def create_cashier_order(account: dict, payload) -> dict:
     customer_email = normalize_optional_email(payload.customerEmail or "")
 
     transaction = {
+        "_id": order_id,
+        "cashierRequestDigest": request_digest,
+        "cashierWarnings": warnings,
         "tenantId": tenant_oid,
         "branchId": None,
         "customerId": None,
         "customerUserId": None,
         "customerProfileId": None,
         "transactionType": "order",
-        "transactionNumber": await generate_transaction_number(tenant_oid, "order"),
+        "transactionNumber": await generate_transaction_number(tenant_oid, "order", session=session),
         "receiptToken": secrets.token_urlsafe(18),
         "source": CASHIER_SOURCE,
         "status": order_status,
@@ -354,23 +390,12 @@ async def create_cashier_order(account: dict, payload) -> dict:
             )
         transaction["payment"]["changeDue"] = max(0.0, _money(float(payload.amountReceived) - pricing["total"]))
 
-    # No submission claim here, deliberately. A counter till sells the same coffee to
-    # different customers minute after minute, and a fingerprint built from the cashier,
-    # the total and the lines cannot tell that apart from a double-tap. Refusing a real
-    # sale at the counter is a worse failure than the duplicate it would prevent, and the
-    # cashier sees the order appear immediately either way.
-    transaction["_id"] = (await db.transactions.insert_one(transaction)).inserted_id
-    try:
-        # A paid counter sale leaves the shop with the goods, so the stock is gone rather
-        # than reserved. An unpaid one is a held order and only reserves.
-        transaction = (
-            await deduct_transaction_stock(transaction, account["_id"])
-            if is_paid
-            else await reserve_transaction_stock(transaction, account["_id"])
-        )
-    except Exception:
-        await db.transactions.delete_one({"_id": transaction["_id"]})
-        raise
+    await db.transactions.insert_one(transaction, session=session)
+    transaction = (
+        await deduct_transaction_stock(transaction, account["_id"], session=session)
+        if is_paid
+        else await reserve_transaction_stock(transaction, account["_id"], session=session)
+    )
 
     if is_paid:
         await db.payment_records.insert_one(
@@ -397,18 +422,25 @@ async def create_cashier_order(account: dict, payload) -> dict:
                 "createdBy": account["_id"],
                 "createdAt": now,
                 "updatedAt": now,
-            }
+            },
+            session=session,
         )
 
-    if customer_phone or customer_email:
+    return transaction, warnings, True
+
+
+async def _after_cashier_sale(tenant, cashier, transaction):
+    if transaction.get("inventoryStatus") == "deducted":
+        await notify_transaction_low_stock(transaction)
+    customer = transaction.get("customerSnapshot") or {}
+    if customer.get("phone") or customer.get("email"):
         await sync_customer_stats_for_transaction(tenant, transaction)
-        transaction = await db.transactions.find_one({"_id": transaction["_id"]}) or transaction
 
     await create_business_notification(
-        tenant_oid,
+        tenant["_id"],
         "order_alert",
         f"Counter sale {transaction['transactionNumber']}",
-        f"{cashier.get('fullName', 'A cashier')} recorded a {CASHIER_PAYMENT_METHODS[payment_method].lower()} order of {pricing['total']:g}.",
+        f"{cashier.get('fullName', 'A cashier')} recorded a {transaction['payment']['methodLabel'].lower()} order of {transaction['pricing']['total']:g}.",
         priority="medium",
         metadata={
             "transactionId": str(transaction["_id"]),
@@ -419,7 +451,6 @@ async def create_cashier_order(account: dict, payload) -> dict:
             "tenantSlug": tenant.get("slug", ""),
         },
     )
-    return {"order": cashier_order_view(transaction), "warnings": warnings}
 
 
 def _order_scope_query(cashier: dict, tenant_oid: ObjectId) -> dict:

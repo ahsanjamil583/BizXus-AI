@@ -4,6 +4,7 @@ from app.core.permissions import require_platform_admin
 from app.core.responses import success_response
 from app.core.security import get_current_user
 from app.schemas.admin_schema import (
+    AdminAiModelsUpdate,
     AdminModuleUpdateRequest,
     AdminTenantUpdateRequest,
     AdminUserUpdateRequest,
@@ -23,10 +24,23 @@ from app.services.admin_service import (
     update_admin_tenant,
     update_admin_user,
 )
+from app.services.model_settings_service import get_admin_model_settings, update_admin_model_settings
 from app.services.module_service import create_module
 from app.services.tenant_service import decide_business_identity
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+@router.get("/ai-models")
+async def ai_models(current_user: dict = Depends(get_current_user)):
+    require_platform_admin(current_user)
+    return success_response("AI model settings loaded.", await get_admin_model_settings())
+
+
+@router.put("/ai-models")
+async def save_ai_models(payload: AdminAiModelsUpdate, current_user: dict = Depends(get_current_user)):
+    require_platform_admin(current_user)
+    return success_response("AI model settings saved.", await update_admin_model_settings(payload, current_user))
 
 @router.post("/tenants/{tenantId}/identity-request/decision")
 async def identity_decision(tenantId: str, payload: IdentityDecisionRequest, current_user: dict = Depends(get_current_user)):

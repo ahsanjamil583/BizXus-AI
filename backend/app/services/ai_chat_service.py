@@ -30,6 +30,7 @@ from app.services.marketplace_ai_service import (
     run_marketplace_discovery,
 )
 from app.services.payment_service import get_customer_payment_options_for_tenant
+from app.services.public_chat_checkout import build_guest_review, guest_review_for_basket
 from app.services.shopping_context_service import (
     RECENT_PRODUCT_LIMIT,
     ShoppingContext,
@@ -287,6 +288,7 @@ async def build_ai_turn(
     conversation: dict | None = None,
     phone: str = "",
     shopping_context: ShoppingContext | None = None,
+    current_message_id: ObjectId | None = None,
 ) -> dict:
     """Run one turn, with a basket when this conversation can have one.
 
@@ -296,6 +298,11 @@ async def build_ai_turn(
     """
     if shopping_context is not None:
         shopping_context.require("business_catalog")
+    if current_message_id is not None:
+        # History is serialized by load_conversation_messages; the saved turn is
+        # passed separately, so keep older turns even when their text is identical.
+        recent_messages = [message for message in recent_messages
+                           if message.get("id") != str(current_message_id)]
     if tenant and channel in {"customer_portal", "website"} and run_safety_guard(user_message, tenant)["allowed"]:
         guide_state = (conversation or {}).get("guidanceContext")
         revision = shopping_context.revision if shopping_context else 0
@@ -374,7 +381,7 @@ async def basket_snapshot(
         return {"basket": {}, "checkoutDraft": {}, "checkoutReadiness": {}}
 
     summary = await basket.summary()
-    if channel == "customer_portal":
+    if channel in {"customer_portal", "website"}:
         return {"basket": summary, "checkoutDraft": {}, "checkoutReadiness": {}}
     draft = await basket.get_checkout_draft()
     allowed_fulfillment = tenant_fulfillment_rules(tenant).get("allowedTypes") or ["none"]
@@ -584,6 +591,7 @@ async def send_customer_chat_message(
         turn = await build_ai_turn(
             tenant, message_text, recent_messages, channel="customer_portal", customer_user=current_user,
             conversation=conversation, shopping_context=context,
+            current_message_id=customer_message["_id"],
         )
         # Read-only cards are optional enrichment; a failure must not replay an
         # already executed basket action or lose the assistant turn.
@@ -625,7 +633,7 @@ async def send_customer_chat_message(
         updated = await db.conversations.find_one_and_update(
             {"_id": conversation["_id"], "shoppingLease.token": conversation["shoppingLease"]["token"]},
             {"$set": {
-                "languageDetected": language_mode,
+                "languageDetected": reply_meta.get("languageMode", language_mode),
                 **checkout_updates,
                 "guidanceContext": turn.get("guidanceContext"),
                 "shoppingContext": next_context,
@@ -693,23 +701,29 @@ async def get_public_chat_state(slug: str, conversation_id: str | None = None) -
     raw_messages = await load_conversation_messages(conversation["_id"])
     safe_messages, _, latest_ai_restricted = await sanitize_customer_messages(raw_messages, tenant["_id"])
     messages = project_public_messages(safe_messages)
+    snapshot = await basket_snapshot(tenant, channel="website", conversation=conversation)
     return {
         "tenant": await _serialize_chat_tenant(tenant, include_catalog_counts=True),
         "conversation": public_conversation_view(conversation, hide_summary=latest_ai_restricted),
         "messages": messages,
-        "draftOrder": serialize_document(conversation.get("pendingOrderDraft")) or {},
-        **(await basket_snapshot(tenant, channel="website", conversation=conversation)),
+        "draftOrder": guest_review_for_basket(conversation, snapshot["basket"].get("lines", [])),
+        **snapshot,
     }
 
 
 async def send_public_chat_message(slug: str, message_text: str, conversation_id: str | None = None) -> dict:
-    db = get_database()
     tenant = await get_public_chat_tenant_or_404(slug)
     await ensure_tenant_module_enabled(tenant["_id"], "ai_chat")
     await ensure_tenant_ai_budget(tenant["_id"])
     conversation = await get_or_create_public_conversation(tenant, conversation_id)
+    async with shopping_conversation_lock(conversation) as locked:
+        return await _send_public_chat_turn(tenant, locked, message_text)
+
+
+async def _send_public_chat_turn(tenant: dict, conversation: dict, message_text: str) -> dict:
+    db = get_database()
     language_mode = detect_language_mode(message_text)
-    await save_message(conversation, tenant["_id"], "customer", message_text, intent="public_chat", confidence=1.0)
+    customer_message = await save_message(conversation, tenant["_id"], "customer", message_text, intent="public_chat", confidence=1.0)
     raw_history = await load_conversation_messages(conversation["_id"])
     _, llm_safe_messages, _ = await sanitize_customer_messages(raw_history, tenant["_id"])
     turn = await build_ai_turn(
@@ -718,20 +732,36 @@ async def send_public_chat_message(slug: str, message_text: str, conversation_id
         llm_safe_messages,
         channel="website",
         conversation=conversation,
+        current_message_id=customer_message["_id"],
     )
     ai_text = turn["reply"]
-    draft_order = turn["draftOrder"]
+    draft_order = {}
     rag_sources = turn["ragSources"]
     tool_calls = turn["toolCalls"]
     reply_meta = turn["meta"]
+    plan = turn.get("basketPlan") or {}
+    basket = turn.get("basket") or {}
+    if (plan.get("intent") == "checkout" and basket.get("lines")
+            and not plan.get("clarification") and not (turn.get("pendingConfirmation") or {}).get("actions")):
+        roman = reply_meta.get("languageMode", language_mode) in {"roman_urdu", "mixed"}
+        try:
+            draft_order = await build_guest_review(tenant, basket, db)
+        except HTTPException as exc:
+            ai_text = ("Cart mein kuch items confirm nahi ho sakay. Cart update karke dobara checkout karein."
+                       if roman else "I couldn’t verify all the items in your cart. Update it and try checkout again.")
+            if exc.status_code == 409 and not roman:
+                ai_text = exc.detail
+        else:
+            ai_text = ("Cart review tayyar hai. Details bhar kar neeche order confirm karein."
+                       if roman else "Your cart is ready to review. Enter your details below to confirm the order.")
     now = datetime.now(UTC)
-    await db.conversations.update_one(
-        {"_id": conversation["_id"]},
+    updated = await db.conversations.update_one(
+        {"_id": conversation["_id"], "shoppingLease.token": conversation["shoppingLease"]["token"]},
         {
             "$set": {
-                "languageDetected": language_mode,
+                "languageDetected": reply_meta.get("languageMode", language_mode),
+                "pendingOrderDraft": draft_order,
                 **({} if turn.get("guidanceContext") else {
-                    "pendingOrderDraft": draft_order,
                     "pendingBasketConfirmation": turn.get("pendingConfirmation") or {},
                 }),
                 "guidanceContext": turn.get("guidanceContext"),
@@ -746,6 +776,8 @@ async def send_public_chat_message(slug: str, message_text: str, conversation_id
             }
         },
     )
+    if not updated.matched_count:
+        raise HTTPException(409, "This chat changed. Refresh it and try again.")
     conversation = await db.conversations.find_one({"_id": conversation["_id"]})
     await save_message(
         conversation,
@@ -766,7 +798,7 @@ async def send_public_chat_message(slug: str, message_text: str, conversation_id
         "tenant": await _serialize_chat_tenant(tenant, include_catalog_counts=True),
         "conversation": public_conversation_view(conversation, hide_summary=latest_ai_restricted),
         "messages": messages,
-        "draftOrder": serialize_document(conversation.get("pendingOrderDraft")) or {},
+        "draftOrder": guest_review_for_basket(conversation, basket.get("lines", [])),
         "basket": turn.get("basket") or {},
         "checkoutDraft": turn.get("checkoutDraft") or {},
         "checkoutReadiness": turn.get("checkoutReadiness") or {},

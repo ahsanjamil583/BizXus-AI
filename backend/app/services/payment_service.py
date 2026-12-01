@@ -708,11 +708,12 @@ async def _get_transaction_or_404(tenant_oid: ObjectId, transaction_id: str) -> 
     return transaction
 
 
-async def _calculate_payment_summary(tenant_oid: ObjectId, transaction: dict, *, records=None) -> dict[str, float]:
+async def _calculate_payment_summary(tenant_oid: ObjectId, transaction: dict, *, records=None, session=None) -> dict[str, float]:
     db = get_database()
     transaction_id = transaction["_id"]
     if records is None:
-        records = await db.payment_records.find({"tenantId": tenant_oid, "transactionId": transaction_id}).to_list(length=None)
+        db_options = {"session": session} if session is not None else {}
+        records = await db.payment_records.find({"tenantId": tenant_oid, "transactionId": transaction_id}, **db_options).to_list(length=None)
     paid = sum(float(row.get("amount", 0) or 0) for row in records if row.get("recordType") == "payment" and row.get("status") in {"paid", "completed"})
     pending = sum(float(row.get("amount", 0) or 0) for row in records if row.get("recordType") == "payment" and row.get("status") in {"pending_verification", "pending"})
     cod = sum(float(row.get("amount", 0) or 0) for row in records if row.get("recordType") == "payment" and row.get("status") == "cod")
@@ -768,6 +769,7 @@ async def write_reconciling_payment_record(
     method: str,
     note: str,
     actor_user_id: ObjectId | None = None,
+    session=None,
 ) -> dict | None:
     """Create the payment record implied by a status set outside the payment flow.
 
@@ -789,7 +791,8 @@ async def write_reconciling_payment_record(
     # Work out what is actually missing rather than trusting the caller: the order may
     # already have real payments against it, and writing the full total again would
     # double-count. `amount` is a ceiling, not an instruction.
-    summary = await _calculate_payment_summary(tenant_oid, transaction)
+    db_options = {"session": session} if session is not None else {}
+    summary = await _calculate_payment_summary(tenant_oid, transaction, **db_options)
     if status_value == "refunded":
         # There is nothing to refund beyond what was actually received - except on an
         # import, where the order arrives already refunded and has no prior payment
@@ -826,7 +829,7 @@ async def write_reconciling_payment_record(
         "createdAt": now,
         "updatedAt": now,
     }
-    record["_id"] = (await db.payment_records.insert_one(record)).inserted_id
+    record["_id"] = (await db.payment_records.insert_one(record, **db_options)).inserted_id
     return record
 
 
@@ -1380,7 +1383,7 @@ def _stripe_currency_for(transaction: dict) -> str:
     return order_currency
 
 
-async def close_cod_records_for_transaction(db, transaction_id: ObjectId, *, keep_id: ObjectId | None = None) -> None:
+async def close_cod_records_for_transaction(db, transaction_id: ObjectId, *, keep_id: ObjectId | None = None, session=None) -> None:
     """Retire the COD placeholders once the money has actually arrived.
 
     A COD record means "cash is expected on delivery". Nothing ever retired it when the
@@ -1391,12 +1394,14 @@ async def close_cod_records_for_transaction(db, transaction_id: ObjectId, *, kee
     query = {"transactionId": transaction_id, "recordType": "payment", "status": "cod"}
     if keep_id is not None:
         query["_id"] = {"$ne": keep_id}
+    db_options = {"session": session} if session is not None else {}
     await db.payment_records.update_many(
         query,
         # "cancelled" belongs to no bucket in _calculate_payment_summary. "completed" was
         # the wrong terminal status: it is counted as PAID, so retiring the placeholder
         # that way moved the double count rather than removing it.
-        {"$set": {"status": "cancelled", "notes": "Superseded: the money arrived by another route.", "updatedAt": datetime.now(UTC)}},
+        {"$set": {"status": "cancelled", "notes": "COD expectation closed.", "updatedAt": datetime.now(UTC)}},
+        **db_options,
     )
 
 

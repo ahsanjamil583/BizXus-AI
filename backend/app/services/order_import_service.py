@@ -18,28 +18,33 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import json
+import logging
 import re
 from datetime import UTC, datetime
+from hashlib import sha256
 from typing import Any
 from uuid import uuid4
 
 from bson import ObjectId
 from fastapi import HTTPException, UploadFile, status
 from openpyxl import load_workbook
-from pymongo.errors import DuplicateKeyError
 
 from app.core.object_ids import parse_object_id, serialize_document
 from app.core.permissions import get_owned_tenant_or_403
+from app.db.atomic_checkout import atomic_checkout
 from app.db.mongodb import get_database
+from app.schemas.cashier_schema import ImportRowPayload
 from app.services.customer_service import sync_customer_stats_for_transaction
 from app.services.localization_service import normalize_optional_email, normalize_optional_pk_phone_or_blank
-from app.services.payment_service import write_reconciling_payment_record
+from app.services.payment_service import _calculate_payment_summary, write_reconciling_payment_record
 from app.services.transaction_number_service import generate_transaction_number
 from app.services.transaction_workflow_service import (
     get_allowed_payment_statuses,
     get_allowed_statuses,
 )
 
+logger = logging.getLogger(__name__)
 IMPORTED_SOURCE = "imported"
 MAX_IMPORT_ROWS = 5000
 MAX_IMPORT_FILE_BYTES = 8 * 1024 * 1024
@@ -392,45 +397,45 @@ def _parse_rows(headers: list[str], data_rows: list[list[Any]]) -> tuple[list[di
     return rows_out, errors, mapping
 
 
-def _duplicate_signature(tenant_oid: ObjectId, row: dict) -> dict:
-    """Match on number when there is one, otherwise on date + customer + amount."""
-    order_number = (row.get("orderNumber") or "").strip()
+def _sheet_identity(rows: list[ImportRowPayload]) -> str:
+    # Ignore filename and physical row numbers. Keep order and multiplicity so two
+    # identical unnumbered sales in one sheet still have two distinct identities.
+    encoded = json.dumps(
+        [row.model_dump(mode="json", exclude={"rowNumber"}) for row in rows],
+        sort_keys=True, separators=(",", ":"),
+    )
+    return sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _import_identity(tenant_oid: ObjectId, order_number: str, sheet_identity: str, position: int) -> ObjectId:
+    source = f"number:{order_number}" if order_number else f"sheet:{sheet_identity}:{position}"
+    return ObjectId(sha256(f"historical-order:{tenant_oid}:{source}".encode()).digest()[:12])
+
+
+def _duplicate_query(tenant_oid, order_id, order_number):
+    query = {"tenantId": tenant_oid, "source": IMPORTED_SOURCE}
     if order_number:
-        return {"tenantId": tenant_oid, "importSignature.orderNumber": order_number.lower()}
-    return {
-        "tenantId": tenant_oid,
-        "importSignature.fingerprint": _fingerprint(row),
-    }
-
-
-def _fingerprint(row: dict) -> str:
-    date_part = (row.get("orderDate") or "")[:10]
-    name_part = re.sub(r"\s+", " ", (row.get("customerName") or "").strip().lower())
-    phone_part = re.sub(r"\D", "", row.get("customerPhone") or "")
-    total_part = f"{float(row.get('totalAmount') or 0):.2f}"
-    return f"{date_part}|{name_part}|{phone_part}|{total_part}"
+        # Existing imports predate deterministic IDs. Keep recognizing their
+        # original receipt numbers, including orders that needed a display suffix.
+        return {**query, "$or": [{"_id": order_id}, {"importSignature.orderNumber": order_number}]}
+    return {**query, "_id": order_id}
 
 
 async def _flag_duplicates(tenant_oid: ObjectId, rows: list[dict]) -> int:
     db = get_database()
+    sheet_identity = _sheet_identity([ImportRowPayload.model_validate(row) for row in rows])
     duplicate_count = 0
-    seen_in_file: set[str] = set()
-    for row in rows:
-        signature = (row.get("orderNumber") or "").strip().lower() or _fingerprint(row)
-        if signature in seen_in_file:
-            row["isDuplicate"] = True
-            row["duplicateReason"] = "The same order appears earlier in this file."
-            duplicate_count += 1
-            continue
-        seen_in_file.add(signature)
-        existing = await db.transactions.find_one(_duplicate_signature(tenant_oid, row), {"_id": 1, "transactionNumber": 1})
-        if existing:
-            row["isDuplicate"] = True
-            row["duplicateReason"] = f"Already imported as {existing.get('transactionNumber', 'an existing order')}."
-            duplicate_count += 1
-        else:
-            row["isDuplicate"] = False
-            row["duplicateReason"] = ""
+    for position, row in enumerate(rows):
+        number = row["orderNumber"].strip().lower()
+        order_id = _import_identity(tenant_oid, number, sheet_identity, position)
+        existing = await db.transactions.find_one(
+            _duplicate_query(tenant_oid, order_id, number), {"transactionNumber": 1},
+        )
+        row["isDuplicate"] = bool(existing)
+        row["duplicateReason"] = (
+            f"Already imported as {existing.get('transactionNumber', 'an existing order')}." if existing else ""
+        )
+        duplicate_count += int(row["isDuplicate"])
     return duplicate_count
 
 
@@ -493,17 +498,35 @@ async def confirm_order_import(tenant_id: str, payload, user: dict) -> dict:
     errors: list[dict] = []
     imported_value = 0.0
 
-    for row in payload.rows:
+    sheet_identity = _sheet_identity(payload.rows)
+    for position, row in enumerate(payload.rows):
         row_data = row.model_dump()
         row_number = int(row_data.get("rowNumber") or 0)
-        try:
-            if payload.skipDuplicates and await db.transactions.find_one(_duplicate_signature(tenant_oid, row_data), {"_id": 1}):
-                skipped.append({"row": row_number, "orderNumber": row_data.get("orderNumber", ""), "message": "Already present, skipped."})
-                continue
+        order_number = row_data["orderNumber"].strip().lower()
+        protect_duplicate = bool(order_number) or payload.skipDuplicates
+        order_id = _import_identity(tenant_oid, order_number, sheet_identity, position) if protect_duplicate else ObjectId()
 
-            transaction = await _build_imported_transaction(tenant_oid, tenant, row_data, user, import_record["_id"], now)
+        async def place(session):
+            if protect_duplicate and await db.transactions.find_one(
+                _duplicate_query(tenant_oid, order_id, order_number), {"_id": 1}, session=session,
+            ):
+                return None
+            return await _build_imported_transaction(
+                tenant_oid, tenant, row_data, user, import_record["_id"], now, order_id, session,
+            )
+
+        try:
+            transaction = await atomic_checkout(db, place)
+            if transaction is None:
+                skipped.append({"row": row_number, "orderNumber": row_data["orderNumber"], "message": "Already imported."})
+                continue
             created.append(transaction)
             imported_value += float((transaction.get("pricing") or {}).get("total") or 0)
+            if transaction["customerSnapshot"]["phone"] or transaction["customerSnapshot"]["email"]:
+                try:
+                    await sync_customer_stats_for_transaction(tenant, transaction)
+                except Exception:
+                    logger.exception("Customer stats sync failed for imported order %s.", transaction["transactionNumber"])
         except HTTPException as exc:
             errors.append({"row": row_number, "orderNumber": row_data.get("orderNumber", ""), "message": exc.detail if isinstance(exc.detail, str) else "Row rejected."})
         except Exception as exc:
@@ -541,7 +564,10 @@ async def confirm_order_import(tenant_id: str, payload, user: dict) -> dict:
     }
 
 
-async def _build_imported_transaction(tenant_oid: ObjectId, tenant: dict, row: dict, user: dict, import_id: ObjectId, run_at: datetime) -> dict:
+async def _build_imported_transaction(
+    tenant_oid: ObjectId, tenant: dict, row: dict, user: dict,
+    import_id: ObjectId, run_at: datetime, order_id: ObjectId, session,
+) -> dict:
     db = get_database()
     items = row.get("items") or []
     if not items:
@@ -587,14 +613,21 @@ async def _build_imported_transaction(tenant_oid: ObjectId, tenant: dict, row: d
     # imported refunded row still carried a status with no record behind it.
     paid_amount = total if payment_status in {"paid", "cod", "refunded"} else 0.0
 
+    transaction_number = row["orderNumber"].strip() or await generate_transaction_number(tenant_oid, "order", session=session)
+    if await db.transactions.find_one(
+        {"tenantId": tenant_oid, "transactionNumber": transaction_number}, {"_id": 1}, session=session,
+    ):
+        transaction_number = f"{transaction_number}-IMP{uuid4().hex[:6].upper()}"
+
     transaction = {
+        "_id": order_id,
         "tenantId": tenant_oid,
         "branchId": None,
         "customerId": None,
         "customerUserId": None,
         "customerProfileId": None,
         "transactionType": "order",
-        "transactionNumber": str(row.get("orderNumber") or "").strip()[:80] or await generate_transaction_number(tenant_oid, "order"),
+        "transactionNumber": transaction_number,
         "source": IMPORTED_SOURCE,
         "status": order_status,
         "items": lines,
@@ -634,7 +667,6 @@ async def _build_imported_transaction(tenant_oid: ObjectId, tenant: dict, row: d
         "inventoryStatus": "not_required",
         "importSignature": {
             "orderNumber": str(row.get("orderNumber") or "").strip().lower(),
-            "fingerprint": _fingerprint(row),
             "importId": import_id,
             "sheetRow": int(row.get("rowNumber") or 0),
         },
@@ -654,17 +686,7 @@ async def _build_imported_transaction(tenant_oid: ObjectId, tenant: dict, row: d
         "updatedAt": run_at,
     }
 
-    try:
-        transaction["_id"] = (await db.transactions.insert_one(transaction)).inserted_id
-    except DuplicateKeyError:
-        # The tenant/transactionNumber index is unique, so a sheet that reuses a number
-        # the business already issued gets a suffixed one rather than failing the import.
-        #
-        # Only a duplicate is retried: catching every exception treated a transient
-        # database error as a collision. The suffix is random rather than derived from
-        # the run timestamp, which was identical for every row and so collided again.
-        transaction["transactionNumber"] = f"{transaction['transactionNumber']}-IMP{uuid4().hex[:6].upper()}"
-        transaction["_id"] = (await db.transactions.insert_one(transaction)).inserted_id
+    await db.transactions.insert_one(transaction, session=session)
 
     # An imported row that says "paid" needs a payment record behind it. Payment records
     # are what _calculate_payment_summary reads, so without one the order showed as paid
@@ -680,11 +702,12 @@ async def _build_imported_transaction(tenant_oid: ObjectId, tenant: dict, row: d
             status_value=payment_status,
             method=str(row.get("paymentMethod") or "imported")[:40],
             note="Imported from a historical order sheet.",
-            actor_user_id=user["_id"],
+            actor_user_id=user["_id"], session=session,
         )
-
-    if transaction["customerSnapshot"]["phone"] or transaction["customerSnapshot"]["email"]:
-        await sync_customer_stats_for_transaction(tenant, transaction)
+        transaction["paymentSummary"] = await _calculate_payment_summary(tenant_oid, transaction, session=session)
+        await db.transactions.update_one(
+            {"_id": order_id}, {"$set": {"paymentSummary": transaction["paymentSummary"]}}, session=session,
+        )
     return transaction
 
 

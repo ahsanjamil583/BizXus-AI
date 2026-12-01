@@ -39,6 +39,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
         if request.method == "GET" and request.url.path.startswith(f"{settings.api_v1_prefix}/customer/marketplace"):
             response.headers["Cache-Control"] = "no-store"
+        if request.url.path == f"{settings.api_v1_prefix}/admin/ai-models":
+            response.headers["Cache-Control"] = "private, no-store"
         if settings.app_env == "production":
             response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         return response

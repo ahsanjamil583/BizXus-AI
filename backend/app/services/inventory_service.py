@@ -296,7 +296,7 @@ async def _change_transaction_stock(transaction, operation, actor_user_id=None, 
         except Exception:
             await db.transactions.update_one(query, {"$set": {"inventoryOperation": "reconciliation_required"}})
         raise
-    if operation == "deduct":
+    if operation == "deduct" and session is None:
         for item_id, _ in applied:
             item = await db.items.find_one({"_id": item_id, "tenantId": current["tenantId"]}, **db_options)
             if item:
@@ -312,28 +312,38 @@ async def release_transaction_stock(transaction, actor_user_id=None):
     return await restore_transaction_stock(transaction, actor_user_id)
 
 
-async def restore_transaction_stock(transaction, actor_user_id=None):
-    return await _change_transaction_stock(transaction, "restore", actor_user_id)
+async def restore_transaction_stock(transaction, actor_user_id=None, *, session=None):
+    return await _change_transaction_stock(transaction, "restore", actor_user_id, session=session)
 
 
-async def deduct_transaction_stock(transaction, actor_user_id=None):
-    return await _change_transaction_stock(transaction, "deduct", actor_user_id)
+async def deduct_transaction_stock(transaction, actor_user_id=None, *, session=None):
+    return await _change_transaction_stock(transaction, "deduct", actor_user_id, session=session)
 
 
-async def apply_transaction_inventory_transition(previous: dict[str, Any], updated: dict[str, Any], actor_user_id: ObjectId | None = None) -> dict[str, Any]:
+async def apply_transaction_inventory_transition(previous: dict[str, Any], updated: dict[str, Any], actor_user_id: ObjectId | None = None, *, session=None) -> dict[str, Any]:
     if updated.get("transactionType") != "order":
         return updated
     previous_status = previous.get("status")
     next_status = updated.get("status")
     if previous_status == next_status:
         return updated
+    db_options = {"session": session} if session is not None else {}
     if next_status in RESTORE_STATUSES:
-        return await restore_transaction_stock(updated, actor_user_id)
+        return await restore_transaction_stock(updated, actor_user_id, **db_options)
     if next_status in DEDUCT_STATUSES:
-        return await deduct_transaction_stock(updated, actor_user_id)
+        return await deduct_transaction_stock(updated, actor_user_id, **db_options)
     if next_status in RESERVABLE_STATUSES and updated.get("inventoryStatus") not in {"reserved", "deducted", "not_required"}:
-        return await reserve_transaction_stock(updated, actor_user_id)
+        return await reserve_transaction_stock(updated, actor_user_id, **db_options)
     return updated
+
+
+async def notify_transaction_low_stock(transaction):
+    db = get_database()
+    item_ids = {line["itemId"] for line in transaction.get("items", []) if isinstance(line.get("itemId"), ObjectId)}
+    for item_id in item_ids:
+        item = await db.items.find_one({"_id": item_id, "tenantId": transaction["tenantId"]})
+        if item:
+            await _notify_low_stock_if_needed(transaction["tenantId"], item)
 
 
 async def get_inventory_movements_for_transaction(tenant_id: ObjectId, transaction_id: ObjectId) -> list[dict[str, Any]]:

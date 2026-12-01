@@ -16,6 +16,14 @@ import { getApiErrorMessage } from "../../services/apiError.js";
 // the total down the page.
 const CART_LINE_PREVIEW = 3;
 
+function lineSubtotal(item) {
+  return item.checkoutIssue ? 0 : (item.subtotal ?? Number(item.unitPrice ?? item.price ?? 0) * Number(item.quantity || 0));
+}
+
+function cartSubtotal(cart) {
+  return cart.checkoutSubtotal ?? cart.itemsDetailed.reduce((sum, item) => sum + lineSubtotal(item), 0);
+}
+
 export function CustomerCartPage() {
   const navigate = useNavigate();
   const [carts, setCarts] = useState([]);
@@ -105,11 +113,14 @@ export function CustomerCartPage() {
   async function checkout(tenantId) {
     setMessage("");
     setError("");
+    const reviewedCart = carts.find((cart) => cart.tenantId === tenantId);
+    if (!reviewedCart?.checkoutQuote) return;
     const draft = checkoutDrafts[tenantId] || {};
     try {
       const transaction = await createCustomerTransaction({
         tenantId,
-        cartVersion: carts.find((cart) => cart.tenantId === tenantId)?.cartVersion,
+        cartVersion: reviewedCart.cartVersion,
+        checkoutQuote: reviewedCart.checkoutQuote,
         transactionType: transactionTypes[tenantId] || "auto",
         paymentMethod: draft.paymentMethod || undefined,
         fulfillment: {
@@ -129,7 +140,7 @@ export function CustomerCartPage() {
       // the payment is recorded against and what the customer returns to.
       const placedPaymentMethod = transaction.paymentPreference?.method || draft.paymentMethod;
       if (isOnlinePaymentMethod(placedPaymentMethod)) {
-        const cartConfig = carts.find((cart) => cart.tenantId === tenantId)?.checkoutConfig;
+        const cartConfig = reviewedCart.checkoutConfig;
         const methodDetails = (cartConfig?.paymentOptions?.methods || []).find((entry) => entry.code === placedPaymentMethod) || null;
         setMessage("Order placed. Taking you to the payment page...");
         try {
@@ -194,10 +205,7 @@ export function CustomerCartPage() {
   // never drift out of step with the sum of the totals shown beneath it.
   const cartSummary = carts.reduce(
     (summary, cart) => {
-      const total = cart.itemsDetailed.reduce(
-        (sum, item) => sum + Number(item.unitPrice ?? item.price ?? 0) * Number(item.quantity || 0),
-        0,
-      );
+      const total = cartSubtotal(cart);
       return {
         total: summary.total + total,
         items: summary.items + cart.itemsDetailed.length,
@@ -236,7 +244,8 @@ export function CustomerCartPage() {
           animates itself on mount, which is why expanding a line list cannot strand a card. */}
       <Stagger className="space-y-3">
         {carts.map((cart) => {
-          const total = cart.itemsDetailed.reduce((sum, item) => sum + (Number(item.unitPrice ?? item.price ?? 0) * Number(item.quantity || 0)), 0);
+          const total = cartSubtotal(cart);
+          const hasCheckoutIssues = cart.itemsDetailed.some(item => item.checkoutIssue);
           const checkoutConfig = cart.checkoutConfig || {};
           const allowedFulfillmentTypes = checkoutConfig.allowedFulfillmentTypes || ["none"];
           const checkoutDraft = checkoutDrafts[cart.tenantId] || {
@@ -316,14 +325,18 @@ return (
                           <span className="ml-1.5 text-brand">{item.selectedVariantName}</span>
                         ) : null}
                       </div>
-                      <div className="text-[11px] text-muted">
-                        {item.currency} {item.unitPrice ?? item.price}
-                        {Number(item.quantity) > 1 ? ` × ${item.quantity}` : ""}
-                      </div>
+                      {item.checkoutIssue ? (
+                        <p className="text-xs text-red-700">{item.checkoutIssue}</p>
+                      ) : (
+                        <div className="text-[11px] text-muted">
+                          {item.currency} {item.unitPrice ?? item.price}
+                          {Number(item.quantity) > 1 ? ` × ${item.quantity}` : ""}
+                        </div>
+                      )}
                     </div>
 
                     <div className="shrink-0 text-right text-sm font-bold text-ink">
-                      {Number(item.unitPrice ?? item.price ?? 0) * Number(item.quantity || 0)}
+                      {item.checkoutIssue ? null : lineSubtotal(item)}
                     </div>
 
                     {/* Stepper rather than a free-text number box. Typing into a number input is
@@ -505,12 +518,19 @@ return (
                   ))}
                 </select>
 
-                <span className="text-sm text-muted">Total</span>
-                <span className="text-lg font-extrabold leading-none tracking-tight text-ink">{total}</span>
+                {hasCheckoutIssues ? (
+                  <p className="text-xs text-red-700">Review the unavailable items before placing this order.</p>
+                ) : (
+                  <>
+                    <span className="text-sm text-muted">Total</span>
+                    <span className="text-lg font-extrabold leading-none tracking-tight text-ink">{total}</span>
+                  </>
+                )}
 
                 <button
                   type="button"
-                  className="ui-btn-primary !px-4 !py-2 !text-xs"
+                  className="ui-btn-primary !px-4 !py-2 !text-xs disabled:cursor-not-allowed disabled:opacity-60"
+                  disabled={!cart.checkoutQuote}
                   onClick={() => checkout(cart.tenantId)}
                 >
                   {checkoutLabel}

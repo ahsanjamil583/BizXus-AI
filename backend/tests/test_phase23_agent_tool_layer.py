@@ -162,7 +162,6 @@ class Phase23AgentToolLayerTests(unittest.IsolatedAsyncioTestCase):
         recent_messages = [
             {"sender": "customer", "messageText": "White sneakers size 42 available hai?"},
             {"sender": "ai", "messageText": "Ji available hai. Order banana hai?"},
-            {"sender": "customer", "messageText": "g bana do"},
         ]
 
         with (

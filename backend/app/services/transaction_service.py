@@ -6,12 +6,13 @@ from fastapi import HTTPException, status
 
 from app.core.object_ids import parse_object_id, serialize_document
 from app.core.permissions import get_owned_tenant_or_403
+from app.db.atomic_checkout import atomic_checkout
 from app.db.mongodb import get_database
 from app.services.business_notification_service import create_business_notification
 from app.services.customer_notification_service import create_customer_notification
 from app.services.customer_service import sync_customer_stats_for_transaction
-from app.services.inventory_service import apply_transaction_inventory_transition, get_inventory_movements_for_transaction, restore_transaction_stock
-from app.services.payment_service import summarize_payment_records_for_transaction, write_reconciling_payment_record
+from app.services.inventory_service import apply_transaction_inventory_transition, get_inventory_movements_for_transaction, notify_transaction_low_stock, restore_transaction_stock
+from app.services.payment_service import _calculate_payment_summary, close_cod_records_for_transaction, summarize_payment_records_for_transaction, write_reconciling_payment_record
 from app.services.transaction_workflow_service import (
     ALLOWED_TRANSACTION_TYPES,
     get_allowed_payment_statuses,
@@ -27,6 +28,38 @@ async def _ensure_transaction_access(tenant_id: str, user: dict):
     tenant_oid = parse_object_id(tenant_id, "tenantId")
     tenant = await get_owned_tenant_or_403(tenant_oid, user)
     return tenant_oid, tenant
+
+
+def _status_options(transaction):
+    current = transaction.get("status")
+    transaction_type = transaction.get("transactionType", "order")
+    if transaction_type == "order":
+        if current in {"completed", "delivered", "cancelled", "refunded"}:
+            return [current]
+        if transaction.get("paymentStatus") == "refunded":
+            return [current, "cancelled"]
+        if transaction.get("inventoryStatus") == "deducted":
+            return [current, "completed"]
+        options = get_allowed_statuses(transaction_type)
+        if transaction.get("paymentStatus") in {"paid", "partially_paid"}:
+            return [value for value in options if value != "cancelled"]
+        return options
+    return get_allowed_statuses(transaction_type)
+
+
+def _payment_status_options(transaction):
+    current = transaction.get("paymentStatus", "unpaid")
+    options = get_allowed_payment_statuses(transaction.get("transactionType", "order"))
+    if (transaction.get("paymentPreference") or {}).get("method") == "stripe_test" or current == "refunded":
+        return [current]
+    if current in {"paid", "partially_paid"}:
+        return [value for value in options if value in {current, "paid", "refunded"}]
+    allowed = {current, "paid"}
+    if current == "unpaid":
+        allowed.add("cod")
+    if current == "cod":
+        allowed.add("unpaid")
+    return [value for value in options if value in allowed]
 
 
 async def list_transactions(
@@ -68,8 +101,8 @@ async def list_transactions(
     items = []
     async for transaction in cursor:
         item = serialize_document(transaction)
-        item["statusOptions"] = get_allowed_statuses(item.get("transactionType", "order"))
-        item["paymentStatusOptions"] = get_allowed_payment_statuses(item.get("transactionType", "order"))
+        item["statusOptions"] = _status_options(transaction)
+        item["paymentStatusOptions"] = _payment_status_options(transaction)
         item["paymentProofSummary"] = await summarize_payment_records_for_transaction(transaction, db=db)
         items.append(item)
 
@@ -116,115 +149,115 @@ async def update_transaction(tenant_id: str, transaction_id: str, payload, user:
     db = get_database()
     tenant_oid, tenant = await _ensure_transaction_access(tenant_id, user)
     transaction_oid = parse_object_id(transaction_id, "transactionId")
-    existing = await db.transactions.find_one({"_id": transaction_oid, "tenantId": tenant_oid})
-    if not existing:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transaction not found.")
+    query = {"_id": transaction_oid, "tenantId": tenant_oid}
 
-    transaction_type = existing.get("transactionType", "order")
-    updates = {}
-    history_entries = []
-    now = datetime.now(UTC)
+    async def update(session):
+        existing = await db.transactions.find_one(query, session=session)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Transaction not found.")
+        transaction_type = existing.get("transactionType", "order")
+        now = datetime.now(UTC)
+        notes = payload.internalNotes.strip()
+        updates = {}
+        history_entries = []
+        status_value = existing.get("status") if payload.status is None else payload.status.strip().lower()
+        payment_value = existing.get("paymentStatus") if payload.paymentStatus is None else payload.paymentStatus.strip().lower()
 
-    if payload.status is not None:
-        new_status = validate_transaction_status(transaction_type, payload.status)
-        if new_status != existing.get("status"):
-            updates["status"] = new_status
-            history_entries.append(
-                {
-                    "field": "status",
-                    "from": existing.get("status"),
-                    "to": new_status,
-                    "note": payload.internalNotes.strip(),
-                    "changedAt": now,
-                    "changedByUserId": user["_id"],
-                }
-            )
+        if payload.status is not None and status_value != existing.get("status"):
+            status_value = validate_transaction_status(transaction_type, status_value)
+            if status_value not in _status_options(existing):
+                raise HTTPException(409, "This order cannot move to that status. Record any required refund first.")
+            updates["status"] = status_value
+        if payload.paymentStatus is not None and payment_value != existing.get("paymentStatus"):
+            if (existing.get("paymentPreference") or {}).get("method") == "stripe_test":
+                raise HTTPException(422, "Stripe payment status is managed by Stripe verification.")
+            payment_value = validate_payment_status(transaction_type, payment_value)
+            if payment_value not in _payment_status_options(existing):
+                raise HTTPException(422, "Use the payment records to make this change.")
+            if payment_value in {"paid", "cod"} and status_value == "cancelled":
+                raise HTTPException(422, "A cancelled order cannot accept payment.")
+            if (existing.get("paymentPreference") or {}).get("method") == "cod" and payment_value == "paid" and status_value not in {"completed", "delivered"}:
+                raise HTTPException(422, "Complete delivery before recording COD cash collection.")
+            updates["paymentStatus"] = payment_value
+        if payment_value == "refunded" and "status" in updates and status_value != "cancelled":
+            raise HTTPException(422, "A refunded order cannot advance through fulfillment.")
+        if updates.get("status") == "cancelled" and payment_value == "cod":
+            payment_value = updates["paymentStatus"] = "unpaid"
 
-    if payload.paymentStatus is not None:
-        if (existing.get("paymentPreference") or {}).get("method") == "stripe_test" and payload.paymentStatus != existing.get("paymentStatus"):
-            raise HTTPException(422, "Stripe payment status is managed by Stripe verification.")
-        if (existing.get("paymentPreference") or {}).get("method") == "cod" and payload.paymentStatus == "paid" and (payload.status or existing.get("status")) not in {"completed", "delivered"}:
-            raise HTTPException(422, "Complete delivery before recording COD cash collection.")
-        new_payment_status = validate_payment_status(transaction_type, payload.paymentStatus)
-        if new_payment_status != existing.get("paymentStatus"):
-            updates["paymentStatus"] = new_payment_status
-            history_entries.append(
-                {
-                    "field": "paymentStatus",
-                    "from": existing.get("paymentStatus"),
-                    "to": new_payment_status,
-                    "note": payload.internalNotes.strip(),
-                    "changedAt": now,
-                    "changedByUserId": user["_id"],
-                }
-            )
+        for field, value in updates.items():
+            history_entries.append({
+                "field": field, "from": existing.get(field), "to": value, "note": notes,
+                "changedAt": now, "changedByUserId": user["_id"],
+            })
+        if notes and notes != (existing.get("internalNotes") or ""):
+            updates["internalNotes"] = notes
+        if not updates:
+            return existing, [], False
 
-    if not updates:
-        return serialize_document(existing)
+        # Claims left by older versions need inventory and ledger reconciliation before
+        # they can be cleared. Successful updates here never leave a persisted claim.
+        if existing.get("workflowOperation") or existing.get("inventoryOperation"):
+            raise HTTPException(409, "This order has an unfinished update. Reconcile its inventory and payment records before editing it.")
+        payment_operation = existing.get("paymentOperation")
+        expires = payment_operation.get("expiresAt") if isinstance(payment_operation, dict) else None
+        if payment_operation and (not isinstance(expires, datetime) or expires.replace(tzinfo=UTC) >= now):
+            raise HTTPException(409, "Payment is being updated. Please try again shortly.")
 
-    updates["updatedAt"] = now
-    if payload.internalNotes.strip():
-        updates["internalNotes"] = payload.internalNotes.strip()
+        if updates.get("status") == "cancelled":
+            pending_payment = await db.payment_records.find_one({
+                "tenantId": tenant_oid, "transactionId": transaction_oid,
+                "$or": [{"status": {"$in": ["pending", "pending_verification"]}},
+                        {"provider": "stripe", "needsOwnerReview": True}],
+            }, session=session)
+            if pending_payment:
+                raise HTTPException(409, "Resolve the pending payment before cancelling this order.")
 
-    update_doc = {"$set": updates}
-    if history_entries:
-        update_doc["$push"] = {"statusHistory": {"$each": history_entries}}
-    update_doc["$set"]["workflowOperation"] = "updating"
-    result = await db.transactions.update_one(
-        {"_id": transaction_oid, "tenantId": tenant_oid, "status": existing.get("status"), "paymentStatus": existing.get("paymentStatus"), "workflowOperation": {"$exists": False}, "inventoryOperation": {"$exists": False}, "paymentOperation": {"$exists": False}},
-        update_doc,
-    )
-    if not result.matched_count:
-        raise HTTPException(status_code=409, detail="This transaction changed or is being updated. Please reload.")
-    try:
-        updated = await db.transactions.find_one({"_id": transaction_oid, "tenantId": tenant_oid})
-        if updated and any(entry["field"] == "status" for entry in history_entries):
-            updated = await apply_transaction_inventory_transition(existing, updated, user.get("_id"))
-        if updated and any(entry["field"] == "paymentStatus" and entry["to"] == "refunded" for entry in history_entries):
-            updated = await restore_transaction_stock(updated, user.get("_id"))
-        # The owner may set paymentStatus directly. Payment records are what
-        # _calculate_payment_summary reads, so without a matching record the order said
-        # "paid" while the summary said nothing had been received: the balance stayed at
-        # the full total and the order could be collected again, and the first customer
-        # proof upload flipped the status straight back.
-        payment_entry = next((entry for entry in history_entries if entry["field"] == "paymentStatus"), None)
-        if updated and payment_entry and payment_entry["to"] in {"paid", "cod", "refunded"}:
-            # amount=0 means "whatever is still outstanding"; the helper works that out
-            # from the existing records so real payments are not double-counted.
-            #
-            # Best effort: the status change the owner asked for is the primary action
-            # and has already been applied. Failing the whole update because the
-            # reconciling record could not be written would be a worse outcome than the
-            # inconsistency it is there to prevent, so this is logged rather than raised.
-            try:
+        updates["updatedAt"] = now
+        change = {"$set": updates}
+        if history_entries:
+            change["$push"] = {"statusHistory": {"$each": history_entries}}
+        await db.transactions.update_one(query, change, session=session)
+        updated = {**existing, **updates}
+        if history_entries:
+            updated["statusHistory"] = [*(existing.get("statusHistory") or []), *history_entries]
+        if "status" in updates:
+            updated = await apply_transaction_inventory_transition(existing, updated, user.get("_id"), session=session)
+        if "paymentStatus" in updates:
+            if payment_value in {"paid", "cod", "refunded"}:
                 written = await write_reconciling_payment_record(
-                    tenant_oid,
-                    updated,
-                    amount=0,
-                    status_value=payment_entry["to"],
+                    tenant_oid, updated, amount=0, status_value=payment_value,
                     method=str((updated.get("paymentPreference") or {}).get("method") or (updated.get("payment") or {}).get("method") or "manual"),
-                    note=f"Marked {payment_entry['to']} by the business.",
-                    actor_user_id=user.get("_id"),
+                    note=f"Marked {payment_value} by the business.", actor_user_id=user["_id"], session=session,
                 )
-                if written:
-                    updated = await db.transactions.find_one({"_id": transaction_oid, "tenantId": tenant_oid}) or updated
-            except Exception:
-                logger.exception(
-                    "Could not write the reconciling payment record for %s.",
-                    updated.get("transactionNumber"),
-                )
+                if payment_value == "refunded" and not written:
+                    raise HTTPException(422, "There is no recorded payment to refund.")
+            if payment_value in {"paid", "refunded", "unpaid"}:
+                await close_cod_records_for_transaction(db, transaction_oid, session=session)
+            summary = await _calculate_payment_summary(tenant_oid, updated, session=session)
+            await db.transactions.update_one(query, {"$set": {"paymentSummary": summary}}, session=session)
+            updated["paymentSummary"] = summary
+            if payment_value == "refunded":
+                updated = await restore_transaction_stock(updated, user["_id"], session=session)
+        return updated, history_entries, existing.get("inventoryStatus") != "deducted" and updated.get("inventoryStatus") == "deducted"
+
+    updated, history_entries, stock_deducted = await atomic_checkout(db, update)
+    try:
+        if stock_deducted:
+            await notify_transaction_low_stock(updated)
+        await _after_transaction_update(tenant_oid, tenant, updated, history_entries)
     except Exception:
-        rollback = {key: existing.get(key) for key in updates if key not in {"workflowOperation", "updatedAt"}}
-        await db.transactions.update_one(
-            {"_id": transaction_oid, "workflowOperation": "updating"},
-            {"$set": rollback, "$pull": {"statusHistory": {"changedAt": now}}},
-        )
-        raise
-    finally:
-        await db.transactions.update_one({"_id": transaction_oid}, {"$unset": {"workflowOperation": ""}})
-    if updated and updated.get("customerId"):
+        logger.exception("Post-update steps failed for %s.", updated.get("transactionNumber"))
+    serialized = serialize_document(updated)
+    serialized["inventoryMovementsDetailed"] = await get_inventory_movements_for_transaction(tenant_oid, transaction_oid)
+    serialized["statusOptions"] = _status_options(updated)
+    serialized["paymentStatusOptions"] = _payment_status_options(updated)
+    serialized["paymentProofSummary"] = await summarize_payment_records_for_transaction(updated, db=db)
+    return serialized
+
+
+async def _after_transaction_update(tenant_oid, tenant, updated, history_entries):
+    if history_entries and updated.get("customerId"):
         await sync_customer_stats_for_transaction(tenant, updated)
-        updated = await db.transactions.find_one({"_id": transaction_oid, "tenantId": tenant_oid})
     if updated and updated.get("customerUserId") and history_entries:
         changed_fields = ", ".join(entry["field"] for entry in history_entries)
         await create_customer_notification(
@@ -259,9 +292,3 @@ async def update_transaction(tenant_id: str, transaction_id: str, payload, user:
                 "tenantSlug": tenant.get("slug", ""),
             },
         )
-    serialized = serialize_document(updated)
-    serialized["inventoryMovementsDetailed"] = await get_inventory_movements_for_transaction(tenant_oid, transaction_oid)
-    serialized["statusOptions"] = get_allowed_statuses(transaction_type)
-    serialized["paymentStatusOptions"] = get_allowed_payment_statuses(transaction_type)
-    serialized["paymentProofSummary"] = await summarize_payment_records_for_transaction(updated, db=db)
-    return serialized

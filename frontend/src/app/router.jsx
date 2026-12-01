@@ -16,6 +16,7 @@ import { NotFoundPage } from "../components/common/NotFoundPage.jsx";
 const AdminCategoriesPage = lazy(() => import("../features/admin/AdminCategoriesPage.jsx").then((m) => ({ default: m.AdminCategoriesPage })));
 const AdminModulesPage = lazy(() => import("../features/admin/AdminModulesPage.jsx").then((m) => ({ default: m.AdminModulesPage })));
 const AdminOverviewPage = lazy(() => import("../features/admin/AdminOverviewPage.jsx").then((m) => ({ default: m.AdminOverviewPage })));
+const AdminAiModelsPage = lazy(() => import("../features/admin/AdminAiModelsPage.jsx").then((m) => ({ default: m.AdminAiModelsPage })));
 const AdminPaymentsPage = lazy(() => import("../features/admin/AdminPaymentsPage.jsx").then((m) => ({ default: m.AdminPaymentsPage })));
 const AdminReportsPage = lazy(() => import("../features/admin/AdminReportsPage.jsx").then((m) => ({ default: m.AdminReportsPage })));
 const AdminTenantsPage = lazy(() => import("../features/admin/AdminTenantsPage.jsx").then((m) => ({ default: m.AdminTenantsPage })));
@@ -247,6 +248,7 @@ export const router = createBrowserRouter([
           { path: "business-categories", element: <AdminCategoriesPage /> },
           { path: "modules", element: <AdminModulesPage /> },
           { path: "payments", element: <AdminPaymentsPage /> },
+          { path: "ai-models", element: <AdminAiModelsPage /> },
           { path: "reports", element: <AdminReportsPage /> },
           { path: "notifications", element: <PlaceholderPage title="Notifications" area="Admin" /> },
         ],

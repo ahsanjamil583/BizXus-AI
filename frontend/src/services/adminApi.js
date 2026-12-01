@@ -1,5 +1,15 @@
 import { apiClient } from "./apiClient.js";
 
+export async function getAdminAiModels() {
+  const response = await apiClient.get("/admin/ai-models");
+  return response.data.data;
+}
+
+export async function updateAdminAiModels(payload) {
+  const response = await apiClient.put("/admin/ai-models", payload);
+  return response.data.data;
+}
+
 export async function getAdminOverview() {
   const response = await apiClient.get("/admin/overview");
   return response.data.data;

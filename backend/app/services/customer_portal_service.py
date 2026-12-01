@@ -12,9 +12,12 @@ from fastapi import HTTPException, status
 # them from this module.
 from app.core.cart_lines import (  # noqa: F401
     build_cart_line,
+    cart_checkout_quote,
     cart_line_key,
     cart_line_unit_price,
+    commercial_lines,
     find_cart_line,
+    saved_cart_selection_matches,
 )
 from app.core.item_views import customer_item_view
 from app.core.object_ids import parse_object_id, serialize_document
@@ -63,7 +66,7 @@ from app.services.shopping_context_service import (
     shopping_conversation_lock,
     unlocked_shopping_conversation,
 )
-from app.services.smart_order_service import MAX_LINE_QUANTITY, claim_order_submission, resolve_requested_order_items
+from app.services.smart_order_service import MAX_LINE_QUANTITY, build_transaction_line, claim_order_submission, resolve_requested_order_items
 from app.services.transaction_number_service import generate_transaction_number
 from app.services.transaction_workflow_service import (
     get_initial_payment_status,
@@ -371,6 +374,19 @@ async def _resolve_item_for_customer(tenant_oid: ObjectId, item_id: str) -> dict
     return await get_marketplace_item_or_404(tenant_oid, item_id)
 
 
+def _review_cart_line(source_item, saved):
+    if (not source_item or source_item.get("status") != "active"
+            or not (source_item.get("isSellable") or source_item.get("isBookable"))):
+        return None, "This item is no longer available. Remove it to continue."
+    try:
+        resolved, _ = build_transaction_line(source_item, saved)
+    except HTTPException:
+        return None, "This item or quantity is no longer available. Update or remove it to continue."
+    if not saved_cart_selection_matches(saved, resolved):
+        return None, "This variant changed. Remove this line and add the variant you want."
+    return resolved, ""
+
+
 async def get_customer_cart(current_user: dict) -> list[dict]:
     db = get_database()
     _, user_id = await _get_customer_profile_and_user(current_user)
@@ -397,20 +413,35 @@ async def get_customer_cart(current_user: dict) -> list[dict]:
             "paymentOptions": payment_options,
         }
         items_detailed = []
+        reviewed_lines = []
         for line in cart.get("items", []):
             source_item = item_map.get(line["itemId"])
             # customer_item_view, not serialize_document: the raw document carries
             # costPrice and exact on-hand quantities, and this endpoint is the one place
             # in the customer portal that was handing them to the customer.
             item_data = customer_item_view(source_item) if source_item else {"id": str(line["itemId"]), "name": "Unavailable"}
+            reviewed, issue = _review_cart_line(source_item, line)
+            selection = reviewed if reviewed else line
             item_data["quantity"] = line.get("quantity", 1)
             item_data["lineId"] = line.get("lineId", str(line["itemId"]))
-            item_data["selectedVariantIndex"] = line.get("selectedVariantIndex")
-            item_data["selectedVariantName"] = line.get("selectedVariantName", "")
-            item_data["selectedOptions"] = line.get("selectedOptions") or {}
-            item_data["variantSku"] = line.get("variantSku", "")
-            item_data["unitPrice"] = cart_line_unit_price(source_item, line)
+            item_data["selectedVariantIndex"] = selection.get("selectedVariantIndex")
+            item_data["selectedVariantName"] = selection.get("selectedVariantName", "")
+            item_data["selectedOptions"] = selection.get("selectedOptions") or {}
+            item_data["variantSku"] = selection.get("variantSku", "")
+            if reviewed:
+                item_data["unitPrice"] = reviewed["unitPrice"]
+                item_data["currency"] = reviewed["currency"]
+                item_data["subtotal"] = reviewed["subtotal"]
+                reviewed_lines.append(reviewed)
+            else:
+                item_data["unitPrice"] = None
+                item_data["checkoutIssue"] = issue
             items_detailed.append(item_data)
+        serialized["checkoutQuote"] = (
+            cart_checkout_quote(serialized["cartVersion"], reviewed_lines)
+            if reviewed_lines and len(reviewed_lines) == len(items_detailed) else None
+        )
+        serialized["checkoutSubtotal"] = round(sum(line["subtotal"] for line in reviewed_lines), 2)
         serialized["itemsDetailed"] = items_detailed
         carts.append(serialized)
     return carts
@@ -637,6 +668,7 @@ async def _build_transaction_from_items(
     _whatsapp_conversation_id=None,
     _expected_subtotal=None,
     _expected_commercial_lines=None,
+    _expected_checkout_quote=None,
     _chat_checkout=False,
     _checkout_marker=None,
     _draft_conversation_id=None,
@@ -650,12 +682,24 @@ async def _build_transaction_from_items(
     normalized_custom_fields = await validate_custom_values_for_tenant_oid(tenant["_id"], "transactions", "transaction", custom_fields or {}, form_only=True)
     if not normalized_custom_fields["valid"]:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=normalized_custom_fields["errors"])
-    resolved_items, order_items, subtotal = await resolve_requested_order_items(tenant, items, db, **db_options)
+    try:
+        resolved_items, order_items, subtotal = await resolve_requested_order_items(tenant, items, db, **db_options)
+    except HTTPException as exc:
+        if _expected_checkout_quote and exc.status_code in {404, 422}:
+            raise cart_changed() from exc
+        raise
+    if _expected_checkout_quote:
+        actual_quote = cart_checkout_quote(_checkout_marker["version"], order_items)
+        if actual_quote != _expected_checkout_quote or any(
+            not saved_cart_selection_matches(saved, resolved)
+            for saved, resolved in zip(items, order_items, strict=True)
+        ):
+            raise HTTPException(409, "A product, variant, or price changed. Review your updated cart before placing the order.")
     if _expected_subtotal is not None and subtotal != _expected_subtotal:
         raise HTTPException(409, "Prices changed. Review the updated cart before confirming.")
 
     if _expected_commercial_lines is not None:
-        from app.services.chat_checkout_service import commercial_lines, conflict
+        from app.services.chat_checkout_service import conflict
         if commercial_lines(order_items) != _expected_commercial_lines:
             raise conflict()
 
@@ -810,12 +854,15 @@ async def create_customer_transaction(payload, current_user: dict) -> dict:
 
     scope = active_cart_scope(ObjectId(user_id), tenant_oid)
     requested_version = getattr(payload, "cartVersion", None)
+    requested_quote = getattr(payload, "checkoutQuote", None)
     explicit_version = bool(requested_version)
     if not explicit_version:
         current = await db.carts.find_one(scope)
         if not current or not current.get("items"):
             raise HTTPException(422, "Cart is empty.")
         requested_version = cart_version(current)
+    if not requested_quote:
+        raise HTTPException(409, "Refresh your cart and review the current items and prices before checkout.")
     requested_cart_id = ObjectId(requested_version.split(":")[0])
 
     async def place(session):
@@ -826,6 +873,9 @@ async def create_customer_transaction(payload, current_user: dict) -> dict:
                 "cartCheckout.channel": "cart",
             }, session=session)
             if previous:
+                previous_quote = previous["cartCheckout"].get("quote")
+                if previous_quote and previous_quote != requested_quote:
+                    raise HTTPException(409, "This cart already has an order. Check your orders before trying again.")
                 return previous, False
         cart = await db.carts.find_one(scope, session=session)
         if cart_version(cart) != requested_version:
@@ -837,8 +887,8 @@ async def create_customer_transaction(payload, current_user: dict) -> dict:
         transaction = await _build_transaction_from_items(
             tenant, cart["items"], payload.fulfillment, payload.notes, payload.customFields,
             current_user, profile, "customer_portal", getattr(payload, "transactionType", None), getattr(payload, "paymentMethod", None),
-            _transaction_id=order_id, _session=session,
-            _checkout_marker={"cartId": cart["_id"], "version": cart_version(cart), "channel": "cart"},
+            _transaction_id=order_id, _session=session, _expected_checkout_quote=requested_quote,
+            _checkout_marker={"cartId": cart["_id"], "version": requested_version, "quote": requested_quote, "channel": "cart"},
         )
         return transaction, True
 

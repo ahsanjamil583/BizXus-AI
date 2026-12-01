@@ -91,10 +91,10 @@ class WhatsAppFormattingTests(unittest.TestCase):
     def test_markdown_bold_becomes_whatsapp_bold(self):
         self.assertEqual(clean_customer_reply("**Style Fashion**", "whatsapp"), "*Style Fashion*")
 
-    def test_a_long_line_is_trimmed_on_a_word_boundary(self):
-        reply = clean_customer_reply("word " * 60, "whatsapp")
-        self.assertTrue(reply.endswith("..."))
-        self.assertNotIn("wor.", reply)
+    def test_long_replies_keep_the_last_instruction_and_link(self):
+        text = "\n".join([f"Item {index}: " + ("details " * 32).strip() for index in range(7)])
+        text += "\nPickup closes at 7 PM. https://example.com/pickup"
+        self.assertEqual(clean_customer_reply(text, "whatsapp"), text)
 
     def test_a_short_reply_is_left_alone(self):
         self.assertEqual(clean_customer_reply("Price: PKR 2800", "whatsapp"), "Price: PKR 2800")

@@ -87,17 +87,17 @@ def build_ai_localization_guidance(language_mode: str, tenant: dict) -> str:
     if language_mode == "roman_urdu":
         return (
             "Reply in easy Roman Urdu. Keep sentences short and practical. "
-            "Use PKR for prices, use local phrasing like WhatsApp, delivery, pickup, and location. "
+            "Keep the currency shown in the business data. Use local phrasing like WhatsApp, delivery, pickup, and location. "
             f"If contact is needed, prefer this business contact hint: {contact_hint}. "
             f"If location helps, use this business location hint: {location_hint or 'Pakistan'}."
         )
     if language_mode == "mixed":
         return (
             "Reply in mixed Roman Urdu plus simple English. Keep the answer easy for Pakistani customers to understand. "
-            "Use PKR for prices and prefer local words like WhatsApp, pickup, delivery, and location."
+            "Keep the currency shown in the business data and prefer local words like WhatsApp, pickup, delivery, and location."
         )
     return (
-        "Reply in simple English that still fits Pakistani users. Use PKR for prices and prefer local business wording such as WhatsApp, pickup, delivery, and city."
+        "Reply in simple English that still fits Pakistani users. Keep the currency shown in the business data and use local business wording such as WhatsApp, pickup, delivery, and city."
     )
 
 
@@ -132,7 +132,7 @@ def evaluate_localized_reply(user_message: str, ai_text: str, language_mode: str
         score += 0.25
 
     if intent in {"ask_price", "place_order"} or "price" in user_text or "qeemat" in user_text:
-        checks["mentionsCurrencyWhenNeeded"] = "pkr" in reply_text
+        checks["mentionsCurrencyWhenNeeded"] = bool(re.search(r"\b(?:pkr|usd|eur|gbp|rs\.?)\s*\d", reply_text))
         if checks["mentionsCurrencyWhenNeeded"]:
             score += 0.25
     else:

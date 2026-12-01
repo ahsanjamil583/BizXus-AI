@@ -81,9 +81,9 @@ export function OrderImportPage() {
 
   async function confirmImport() {
     if (!preview) return;
-    const rows = preview.orders.filter((row) => !skipDuplicates || !row.isDuplicate);
+    const rows = preview.orders;
     if (!rows.length) {
-      setError("Every order in this file is already in your records.");
+      setError("There are no valid orders in this file.");
       return;
     }
     setIsConfirming(true);
@@ -112,7 +112,7 @@ export function OrderImportPage() {
       setResult(data);
       setPreview(null);
       setFile(null);
-      setMessage(`${data.import.successCount} order(s) imported into your order list.`);
+      setMessage(`${data.import.successCount} order(s) imported. ${data.import.skippedCount} skipped.`);
       await loadHistory();
     } catch (requestError) {
       setError(getApiErrorMessage(requestError, "The import could not be completed."));
@@ -319,17 +319,20 @@ export function OrderImportPage() {
             </table>
           </div>
           {preview.orders.length > 50 ? (
-            <p className="text-xs text-muted">Showing the first 50 of {preview.orders.length} orders. All of them will be imported.</p>
+            <p className="text-xs text-muted">Showing the first 50 of {preview.orders.length} orders. The whole sheet will be checked.</p>
           ) : null}
 
           <label className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-ink">
             <input type="checkbox" className="h-4 w-4 accent-brand" checked={skipDuplicates} onChange={(event) => setSkipDuplicates(event.target.checked)} />
-            Skip orders that are already in my records ({summary.duplicateRows ?? 0} found)
+            Skip unnumbered orders from an identical sheet
           </label>
 
+          <p className="text-xs text-muted">
+            Receipt numbers are always checked for duplicates. Use unique receipt numbers to match orders across different sheets.
+          </p>
           <div className="flex flex-wrap gap-2">
             <button type="button" className="ui-btn-primary" disabled={isConfirming} onClick={confirmImport}>
-              {isConfirming ? "Importing..." : `Import ${skipDuplicates ? summary.readyRows ?? 0 : preview.orders.length} order(s)`}
+              {isConfirming ? "Importing..." : `Import ${skipDuplicates ? summary.readyRows ?? 0 : preview.orders.filter(row => !row.isDuplicate || !row.orderNumber).length} order(s)`}
             </button>
             <button type="button" className="ui-btn-secondary" onClick={() => { setPreview(null); setFile(null); }}>
               Cancel

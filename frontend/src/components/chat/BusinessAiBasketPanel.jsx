@@ -118,8 +118,7 @@ export function BusinessAiBasketPanel({ basket = {}, readiness = {}, compact = f
 
       {isGuestDraft && !isEmpty ? (
         <p className="mt-3 text-[11px] leading-5 text-muted">
-          Tell the assistant to place your order when you are ready, and it will ask for
-          the details it still needs.
+          Say &ldquo;checkout&rdquo; when you are ready to review your cart and enter your details.
         </p>
       ) : null}
     </div>

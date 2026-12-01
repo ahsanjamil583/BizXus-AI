@@ -159,14 +159,14 @@ function DraftItemCard({ item, quantity, onQuantityChange, compact = false }) {
       <div className={`mt-3 gap-3 text-sm ${compact ? "space-y-2" : "grid grid-cols-2"}`}>
         <label className="block">
           <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Quantity</span>
-          <input
+          {onQuantityChange ? <input
             className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2"
             min="1"
             max="99"
             type="number"
             value={quantity || item.quantity || 1}
             onChange={(event) => onQuantityChange(item, event.target.value)}
-          />
+          /> : <div className="mt-1 font-semibold text-slate-950">{quantity}</div>}
         </label>
         <div className={compact ? "flex items-baseline justify-between gap-2" : ""}>
           <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">Unit price</div>
@@ -297,14 +297,14 @@ export function BusinessAiDraftOrderSummary({
               key={`${draftOrder.conversationId || draftOrder.tenantId || "draft"}-${item.itemId}-${item.selectedVariantIndex ?? "base"}`}
               compact={compact}
               item={item}
-              quantity={draftQuantities[item.itemId] || item.quantity}
-              onQuantityChange={updateDraftQuantity}
+              quantity={draftOrder.reviewId ? item.quantity : (draftQuantities[item.itemId] || item.quantity)}
+              onQuantityChange={draftOrder.reviewId ? undefined : updateDraftQuantity}
             />
           ))}
 
-          {draftOrder.pricing?.total ? (
+          {draftOrder.pricing?.total != null ? (
             <div className="rounded-2xl bg-slate-950 p-4 text-white">
-              <div className="text-sm text-slate-300">Estimated total</div>
+              <div className="text-sm text-slate-300">{draftOrder.reviewId ? "Order total" : "Estimated total"}</div>
               <div className={compact ? "mt-1 text-xl font-bold" : "mt-1 text-2xl font-bold"}>{formatMoney(draftOrder.pricing.currency, draftOrder.pricing.total)}</div>
             </div>
           ) : null}
@@ -407,9 +407,13 @@ export function BusinessAiDraftOrderSummary({
             <button className="rounded-2xl bg-slate-950 px-4 py-3 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50" disabled={isConfirming || !draftCanConfirm} onClick={onConfirmDraft} type="button">
               {!draftCanConfirm ? "Complete missing details" : isConfirming ? "Confirming..." : "Confirm order"}
             </button>
-            <button className="rounded-2xl border border-slate-200 px-4 py-3 text-sm font-bold text-slate-700" type="button" onClick={() => setMessageText?.("Cancel this draft order")}>
-              Cancel draft
-            </button>
+            {draftOrder.reviewId ? (
+              <p className="text-xs text-slate-600">To change your items, update your cart in chat and check out again.</p>
+            ) : (
+              <button className="rounded-2xl border border-slate-200 px-4 py-3 text-sm font-bold text-slate-700" type="button" onClick={() => setMessageText?.("Cancel this draft order")}>
+                Cancel draft
+              </button>
+            )}
           </div>
         </div>
       ) : (
@@ -463,7 +467,10 @@ export function BusinessAiChatExperience({
             <div>
               <div className="text-xs font-bold uppercase tracking-[0.24em] text-brand-700">AI Business Assistant</div>
               <h1 className="mt-2 text-2xl font-bold text-slate-950">Chat with {business.name}</h1>
-              <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600">Ask about products, prices, stock, delivery, and orders. I can guide you step by step and prepare a safe draft order.</p>
+              <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600">
+                {publicMode ? "Ask about products, prices, or delivery. Add items to your cart and say “checkout” to review your order."
+                  : "Ask about products, prices, stock, delivery, and orders. I can guide you step by step and prepare a draft order."}
+              </p>
             </div>
             <div className="rounded-2xl border border-green-100 bg-green-50 px-4 py-3 text-sm text-green-800">
               <div className="font-bold">Online</div>

@@ -25,6 +25,7 @@ PUBLIC_JWT_SECRETS = frozenset(
 )
 
 MIN_JWT_SECRET_LENGTH = 32
+NVIDIA_NANO_OMNI_CHAT_MODEL = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
 
 
 @lru_cache
@@ -83,6 +84,9 @@ class Settings(BaseSettings):
     openai_embedding_model: str = "text-embedding-3-small"
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-20b"
+    nvidia_api_key: str = ""
+    nvidia_model: str = NVIDIA_NANO_OMNI_CHAT_MODEL
+    ai_settings_encryption_key: str = ""
     whatsapp_voice_stt_model: str = "whisper-large-v3-turbo"
 
     whatsapp_provider: str = "mock"

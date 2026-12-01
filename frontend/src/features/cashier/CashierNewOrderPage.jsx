@@ -1,7 +1,8 @@
 import { AlertTriangle, Minus, PackagePlus, Plus, Search, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { useAuth } from "../../context/AuthContext.jsx";
 import { Alert, Card } from "../../components/ui/index.jsx";
 import { createCashierOrder, getCashierCatalog, getCashierDashboard } from "../../services/cashierApi.js";
 import { formatMoney } from "./cashierShared.jsx";
@@ -23,7 +24,32 @@ function lineKey(item, variantIndex) {
 }
 
 export function CashierNewOrderPage() {
+  const { user } = useAuth();
+  return <CashierOrderForm key={user?.id} storageKey={user?.id ? `bizxus_pending_sale_${user.id}` : ""} />;
+}
+
+function CashierOrderForm({ storageKey }) {
   const navigate = useNavigate();
+  const [pendingSale, setPendingSale] = useState(() => {
+    if (!storageKey) return null;
+    try {
+      return JSON.parse(sessionStorage.getItem(storageKey) || "null");
+    } catch {
+      return null;
+    }
+  });
+  const saving = useRef(false);
+
+  function rememberSale(value) {
+    setPendingSale(value);
+    if (!storageKey) return;
+    try {
+      if (value) sessionStorage.setItem(storageKey, JSON.stringify(value));
+      else sessionStorage.removeItem(storageKey);
+    } catch {
+      // The in-page retry still works if storage is unavailable.
+    }
+  }
   const [options, setOptions] = useState({ paymentMethods: [], serviceTypes: [], currency: "PKR", permissions: {} });
   const [search, setSearch] = useState("");
   const [catalog, setCatalog] = useState([]);
@@ -166,18 +192,21 @@ export function CashierNewOrderPage() {
 
   async function submit(event) {
     event.preventDefault();
-    if (!lines.length) {
+    if (saving.current) return;
+    if (!pendingSale && !lines.length) {
       setError("Add at least one item before saving the order.");
       return;
     }
-    if (stockWarnings.length) {
+    if (!pendingSale && stockWarnings.length) {
       setError(`Not enough stock for ${stockWarnings.map((line) => line.name).join(", ")}. Reduce the quantity or use a manual item.`);
       return;
     }
     setError("");
+    saving.current = true;
     setIsSaving(true);
     try {
-      const result = await createCashierOrder({
+      const sale = pendingSale || {
+        attemptId: Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, "0")).join(""),
         ...customer,
         items: lines.map((line) => ({
           itemId: line.itemId || "",
@@ -197,11 +226,21 @@ export function CashierNewOrderPage() {
         paymentMethod,
         amountReceived: amountReceived === "" ? null : Number(amountReceived),
         notes,
-      });
+      };
+      rememberSale(sale);
+      const result = await createCashierOrder(sale);
+      rememberSale(null);
       navigate(`/cashier/receipts/${result.order.receiptToken}?created=1`);
     } catch (requestError) {
-      setError(getApiErrorMessage(requestError, "Unable to save this order."));
+      const status = requestError.response?.status;
+      if ([400, 404, 409, 422].includes(status)) {
+        rememberSale(null);
+        setError(getApiErrorMessage(requestError, "Unable to save this order."));
+      } else {
+        setError("The sale could not be verified. Use Retry same sale to check it and open its receipt.");
+      }
     } finally {
+      saving.current = false;
       setIsSaving(false);
     }
   }
@@ -214,6 +253,15 @@ export function CashierNewOrderPage() {
       </header>
 
       {error ? <Alert tone="red">{error}</Alert> : null}
+      {pendingSale ? (
+        <div className="space-y-2">
+          <p className="text-sm text-muted">Check the saved sale before entering a new one.</p>
+          <button type="submit" className="ui-btn-primary" disabled={isSaving}>
+            {isSaving ? "Checking sale..." : "Retry same sale"}
+          </button>
+        </div>
+      ) : null}
+      <fieldset disabled={isSaving || Boolean(pendingSale)} className="min-w-0 space-y-5">
       {stockWarnings.length ? (
         <div className="flex items-start gap-2 rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm font-semibold text-orange-700">
           <AlertTriangle size={18} className="mt-0.5 shrink-0" />
@@ -526,6 +574,7 @@ export function CashierNewOrderPage() {
           </Card>
         </div>
       </div>
+      </fieldset>
     </form>
   );
 }

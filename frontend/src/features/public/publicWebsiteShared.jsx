@@ -1,9 +1,10 @@
 import { ProductImage } from "../../components/common/ProductImage.jsx";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
 
 import { BrandLogo } from "../../components/common/BrandLogo.jsx";
+import { GuestChatPaymentPanel } from "../../components/chat/GuestChatPaymentPanel.jsx";
 import { CustomerPaymentInstructions } from "../../components/payments/CustomerPaymentInstructions.jsx";
 import { getDefaultPaymentMethod } from "../../components/payments/paymentMethods.js";
 import { WhatsAppAgentCta } from "../../components/whatsapp/WhatsAppAgentCta.jsx";
@@ -14,6 +15,7 @@ import { DynamicForm } from "../../components/dynamic/DynamicForm.jsx";
 import { getApiErrorMessage, getCustomFieldErrors } from "../../services/apiError.js";
 import { getPreviewBusiness, getPreviewItems } from "../../services/storefrontPreviewApi.js";
 import { isPublicStorefront, storefrontPath } from "../../utils/storefrontPaths.js";
+import { getGuestChatPayment, needsChatStripe, rememberGuestChatPayment, resolveFulfillmentRules, stripeHostedUrl } from "../../utils/chatPayment.js";
 import { ReadOnlyPreviewNotice, useStorefrontPreview } from "./storefrontPreviewContext.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useCustomer } from "../../context/CustomerContext.jsx";
@@ -24,6 +26,7 @@ export const emptyPublicRequest = {
   customerPhone: "",
   customerEmail: "",
   itemId: "",
+  variantIndex: "",
   quantity: 1,
   transactionType: "auto",
   paymentMethod: "",
@@ -545,27 +548,32 @@ function ContactCard({ label, value, href = "" }) {
 }
 
 export function PublicTransactionSection(props) {
-  return <PublicTransactionForm key={props.tenantSlug} {...props} />;
+  return <PublicTransactionForm key={JSON.stringify([props.tenantSlug, props.initialItemId])} {...props} />;
 }
 
-function PublicTransactionForm({ tenantSlug, business = {}, items, preferBooking, theme, headline, description }) {
+function PublicTransactionForm({ tenantSlug, business = {}, items, preferBooking, theme, headline, description, initialItemId = "", compact = false }) {
   const isPreview = useStorefrontPreview();
+  const fulfillmentRules = resolveFulfillmentRules(business);
+  const submission = useRef(false);
+  const orderAttempt = useRef(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [pendingPayment, setPendingPayment] = useState(() => isPreview ? null : getGuestChatPayment(tenantSlug));
   const [customValues, setCustomValues] = useState({});
   const [customErrors, setCustomErrors] = useState([]);
-  const [order, setOrder] = useState({ ...emptyPublicRequest, fulfillmentType: business.fulfillmentRules?.defaultType || "none" });
+  const [order, setOrder] = useState({ ...emptyPublicRequest, itemId: initialItemId, fulfillmentType: fulfillmentRules.defaultType });
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
   useEffect(() => {
-    setOrder((current) => ({
-      ...current,
-      fulfillmentType: (business.fulfillmentRules?.allowedTypes || []).includes(current.fulfillmentType)
-        ? current.fulfillmentType
-        : (business.fulfillmentRules?.defaultType || "none"),
-    }));
+    const rules = resolveFulfillmentRules({ fulfillmentRules: business.fulfillmentRules });
+    setOrder((current) => rules.allowedTypes.includes(current.fulfillmentType)
+      ? current : { ...current, fulfillmentType: rules.defaultType });
   }, [business.fulfillmentRules]);
 
   const selectedItem = items.find((item) => item.id === order.itemId);
+  const variants = (selectedItem?.variants || []).map((variant, index) => ({ variant, index }))
+    .filter(({ variant }) => variant.isActive !== false);
+  const selectedVariant = variants.find(({ index }) => String(index) === order.variantIndex);
   const canBookSelectedItem = selectedItem && inferItemTransactionType(selectedItem) === "booking_request";
   const defaultRequestType = selectedItem ? inferItemTransactionType(selectedItem) :
     preferBooking ? "booking_request" : items.length ? "order" : "inquiry";
@@ -573,7 +581,9 @@ function PublicTransactionForm({ tenantSlug, business = {}, items, preferBooking
   const activeRequestType = requestType === "auto" ? defaultRequestType : requestType;
   const itemRequired = activeRequestType !== "inquiry";
   const itemError = itemRequired && !selectedItem ? "Select an item to continue." :
-    activeRequestType === "booking_request" && !canBookSelectedItem ? "Select a bookable service or item." : "";
+    activeRequestType === "booking_request" && !canBookSelectedItem ? "Select a bookable service or item." :
+      variants.length && !selectedVariant ? "Choose a product variant." :
+        selectedVariant?.variant.stockStatus === "out_of_stock" ? "Choose an available variant." : "";
   const canPay = Boolean(selectedItem) && !itemError && ["order", "booking_request"].includes(activeRequestType);
   const paymentMethod = canPay ? order.paymentMethod || getDefaultPaymentMethod(business.paymentOptions || {}) : null;
 
@@ -581,7 +591,7 @@ function PublicTransactionForm({ tenantSlug, business = {}, items, preferBooking
 
   async function submitOrder(event) {
     event.preventDefault();
-    if (isPreview || itemError) return;
+    if (isPreview || itemError || submission.current || pendingPayment) return;
     setCustomErrors([]);
     setMessage("");
     setError("");
@@ -590,44 +600,64 @@ function PublicTransactionForm({ tenantSlug, business = {}, items, preferBooking
       setError("Enter a valid email address or leave email blank.");
       return;
     }
+    submission.current = true;
+    setIsSubmitting(true);
     try {
-      const created = await createPublicTransaction(tenantSlug, {
+      const selected = selectedVariant ? {
+        selectedVariantIndex: selectedVariant.index,
+        selectedVariantName: selectedVariant.variant.name || "",
+        selectedOptions: selectedVariant.variant.optionValues || {},
+        variantSku: selectedVariant.variant.sku || "",
+      } : {};
+      const payload = {
         customerName: order.customerName,
         customerPhone: order.customerPhone,
         customerEmail: emailTrimmed,
         transactionType: requestType,
         paymentMethod,
         // Clamped like the customer pages; the API caps a line at 99 and rejects 0.
-        items: selectedItem ? [{ itemId: selectedItem.id, quantity: Math.max(1, Math.min(99, Math.floor(Number(order.quantity) || 1))) }] : [],
+        items: selectedItem ? [{ itemId: selectedItem.id, quantity: Math.max(1, Math.min(99, Math.floor(Number(order.quantity) || 1))), ...selected }] : [],
         fulfillment: {
           type: order.fulfillmentType,
           address: { line1: order.addressLine1, city: order.city },
         },
         notes: order.notes,
         customFields: customValues,
-      });
-      if (paymentMethod === "stripe_test") {
-        setMessage("Opening Stripe Checkout...");
-        const checkout = await createPublicStripeCheckout(tenantSlug, created.id, { orderAccessToken: created.paymentAccessToken });
-        if (checkout.checkoutUrl) {
-          window.location.href = checkout.checkoutUrl;
-          return;
-        }
+      };
+      const draftKey = JSON.stringify(payload);
+      if (orderAttempt.current?.draftKey !== draftKey) {
+        const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+        orderAttempt.current = { draftKey, id };
       }
+      const created = await createPublicTransaction(tenantSlug, { ...payload, attemptId: orderAttempt.current.id });
+      orderAttempt.current = null;
       setMessage(formatTransactionSuccess({ ...created, transactionType: created.transactionType || activeRequestType }));
       setCustomValues({});
-      setOrder({ ...emptyPublicRequest, fulfillmentType: business.fulfillmentRules?.defaultType || "none" });
+      setOrder({ ...emptyPublicRequest, itemId: initialItemId, fulfillmentType: fulfillmentRules.defaultType });
+      if (needsChatStripe(created)) {
+        try {
+          const payment = rememberGuestChatPayment(tenantSlug, { ...created, chatCheckout: false });
+          setPendingPayment(payment);
+          const checkout = await createPublicStripeCheckout(tenantSlug, payment.id, { orderAccessToken: payment.token });
+          window.location.assign(stripeHostedUrl(checkout.checkoutUrl));
+        } catch {
+          setError(`Order ${created.transactionNumber || created.id} was saved. Retry its payment below if available, or contact the business with the order number.`);
+        }
+      }
     } catch (requestError) {
       const fieldErrors = getCustomFieldErrors(requestError);
       setCustomErrors(fieldErrors);
       setError(fieldErrors.length ? "Check the highlighted fields." : getApiErrorMessage(requestError, "Unable to submit request."));
+    } finally {
+      submission.current = false;
+      setIsSubmitting(false);
     }
   }
 
   if (isPreview) return <ReadOnlyPreviewNotice />;
   return (
-    <section id="public-transaction-form" className="rounded-[32px] border border-black/5 bg-white/92 p-6 shadow-card">
-      <div className="grid gap-8 lg:grid-cols-[0.85fr_1.15fr]">
+    <section id="public-transaction-form" className="h-fit rounded-[32px] border border-black/5 bg-white/92 p-6 shadow-card">
+      <div className={compact ? "grid gap-4" : "grid gap-8 lg:grid-cols-[0.85fr_1.15fr]"}>
         <div>
           <div className="text-sm font-semibold uppercase tracking-[0.2em]" style={{ color: theme.accent }}>Take action</div>
           <h2 className="mt-3 text-2xl font-extrabold tracking-tight text-ink">{headline || `Submit ${capitalize(formatTransactionLabel(activeRequestType))}`}</h2>
@@ -635,7 +665,12 @@ function PublicTransactionForm({ tenantSlug, business = {}, items, preferBooking
             {description || "Use one public form for direct orders, quote requests, booking requests, or general inquiries depending on what this business offers."}
           </p>
         </div>
-        <form className="grid gap-3" onSubmit={submitOrder}>
+        {pendingPayment ? <div className="space-y-3">
+          {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+          <GuestChatPaymentPanel slug={tenantSlug} payment={pendingPayment} onResolved={notice => {
+            setPendingPayment(null); setError(""); setMessage(notice);
+          }} />
+        </div> : <form className="grid gap-3" onSubmit={submitOrder}>
           {message ? <div className="rounded-xl border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700">{message}</div> : null}
           {error ? <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div> : null}
           <div className="grid gap-3 md:grid-cols-2">
@@ -649,28 +684,35 @@ function PublicTransactionForm({ tenantSlug, business = {}, items, preferBooking
                 <option key={option.value} value={option.value}>{option.label}</option>
               ))}
             </select>
-            <select aria-label="Item" aria-describedby={itemError ? "public-item-required" : undefined} required={itemRequired} className="form-input" value={order.itemId} onChange={(event) => setOrder((current) => ({ ...current, itemId: event.target.value }))}>
+            {!initialItemId && <select aria-label="Item" aria-describedby={itemError ? "public-item-required" : undefined} required={itemRequired} className="form-input" value={order.itemId} onChange={(event) => setOrder((current) => ({ ...current, itemId: event.target.value, variantIndex: "" }))}>
               <option value="">{itemRequired ? "Select an item" : "No item selected"}</option>
               {items.map((item) => (
                 <option key={item.id} value={item.id}>{item.name} - {item.currency} {item.price}</option>
               ))}
-            </select>
+            </select>}
           </div>
+          {variants.length > 0 && (
+            <label className="grid gap-1 text-sm font-semibold text-ink">
+              Variant
+              <select className="form-input" required value={order.variantIndex}
+                onChange={event => setOrder(current => ({ ...current, variantIndex: event.target.value }))}>
+                <option value="">Choose a variant</option>
+                {variants.map(({ variant, index }) => <option key={index} value={index} disabled={variant.stockStatus === "out_of_stock"}>
+                  {variant.name} · {selectedItem.currency} {variant.price || selectedItem.price}{variant.stockStatus === "out_of_stock" ? " · Out of stock" : ""}
+                </option>)}
+              </select>
+            </label>
+          )}
           <div className="grid gap-3 md:grid-cols-2">
             <input className="form-input" min="1" type="number" value={order.quantity} onChange={(event) => setOrder((current) => ({ ...current, quantity: event.target.value }))} />
-            <select className="form-input" value={order.fulfillmentType} onChange={(event) => setOrder((current) => ({ ...current, fulfillmentType: event.target.value }))}>
-              {(business.fulfillmentRules?.allowedTypes || ["none"]).map((type) => <option key={type} value={type}>{type === "none" ? "No delivery / walk-in" : type === "pickup" ? "Pickup" : "Delivery"}</option>)}
+            <select aria-label="Fulfillment" className="form-input" value={order.fulfillmentType} onChange={(event) => setOrder((current) => ({ ...current, fulfillmentType: event.target.value }))}>
+              {fulfillmentRules.allowedTypes.map((type) => <option key={type} value={type}>{type === "none" ? "No delivery / walk-in" : type === "pickup" ? "Pickup" : "Delivery"}</option>)}
             </select>
           </div>
           {order.fulfillmentType === "delivery" ? (
             <div className="grid gap-3 md:grid-cols-2">
-              <select className="form-input" value={order.city} onChange={(event) => setOrder((current) => ({ ...current, city: event.target.value }))}>
-                <option value="">Select city / city likhein</option>
-                {["Islamabad", "Rawalpindi", "Lahore", "Karachi", "Faisalabad", "Peshawar", "Quetta", "Multan", "Hyderabad"].map((city) => (
-                  <option key={city} value={city}>{city}</option>
-                ))}
-              </select>
-              <input className="form-input" placeholder="Address / Mohalla, street, block" value={order.addressLine1} onChange={(event) => setOrder((current) => ({ ...current, addressLine1: event.target.value }))} />
+              <input className="form-input" required placeholder="City" value={order.city} onChange={(event) => setOrder((current) => ({ ...current, city: event.target.value }))} />
+              <input className="form-input" required placeholder="Address / Mohalla, street, block" value={order.addressLine1} onChange={(event) => setOrder((current) => ({ ...current, addressLine1: event.target.value }))} />
             </div>
           ) : null}
           {itemError ? <p id="public-item-required" className="text-sm text-muted">{itemError}</p> : null}
@@ -686,10 +728,10 @@ function PublicTransactionForm({ tenantSlug, business = {}, items, preferBooking
             <DynamicForm fields={transactionFields} values={customValues} onChange={setCustomValues} errors={customErrors} columns="single" />
           ) : null}
           <textarea className="form-input min-h-28" placeholder="Notes: delivery timing, landmark, ya short request" value={order.notes} onChange={(event) => setOrder((current) => ({ ...current, notes: event.target.value }))} />
-          <button disabled={Boolean(itemError)} className="rounded-full px-5 py-3 text-sm font-semibold text-white disabled:opacity-50" style={{ backgroundColor: theme.accent }}>
+          <button disabled={Boolean(itemError) || isSubmitting} className="rounded-full px-5 py-3 text-sm font-semibold text-white disabled:opacity-50" style={{ backgroundColor: theme.accent }}>
             Submit {capitalize(formatTransactionLabel(activeRequestType))}
           </button>
-        </form>
+        </form>}
       </div>
     </section>
   );

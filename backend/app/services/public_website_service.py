@@ -1,14 +1,19 @@
+import hashlib
+import json
 import logging
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
+from bson import ObjectId
 from fastapi import HTTPException, status
 
+from app.core.cart_lines import saved_cart_selection_matches
 from app.core.item_views import customer_item_view
 from app.core.module_guard import ensure_tenant_module_enabled, is_tenant_module_enabled
 from app.core.object_ids import parse_object_id
 from app.core.public_views import customer_order_view, public_business_view
+from app.db.atomic_checkout import atomic_checkout
 from app.db.mongodb import get_database
 from app.services.business_notification_service import create_business_notification
 from app.services.category_config_service import validate_tenant_fulfillment
@@ -23,6 +28,8 @@ from app.services.localization_service import normalize_optional_email, normaliz
 from app.services.order_message_service import notify_order_placed
 from app.services.order_validation_service import normalize_fulfillment, normalize_notes
 from app.services.payment_service import get_customer_payment_options_for_tenant, normalize_customer_payment_preference
+from app.services.public_chat_checkout import guest_line_terms
+from app.services.shopping_context_service import shopping_conversation_lock
 from app.services.smart_order_service import claim_order_submission, resolve_requested_order_items
 from app.services.transaction_number_service import generate_transaction_number
 from app.services.transaction_workflow_service import (
@@ -166,7 +173,7 @@ MAX_OPEN_ANONYMOUS_ORDERS_PER_PHONE = 3
 ANONYMOUS_ORDER_WINDOW_HOURS = 24
 
 
-async def _guard_anonymous_order_volume(db, tenant: dict, payload) -> None:
+async def _guard_anonymous_order_volume(db, tenant: dict, payload, **db_options) -> None:
     """Refuse a further anonymous order once this phone already has several open.
 
     The generic rate limiter caps requests per minute, which does not stop a slow
@@ -188,7 +195,8 @@ async def _guard_anonymous_order_volume(db, tenant: dict, payload) -> None:
             "customerSnapshot.phone": phone,
             "status": {"$in": ["pending", "awaiting_confirmation", "submitted", "new"]},
             "createdAt": {"$gte": since},
-        }
+        },
+        **db_options,
     )
     if open_orders >= MAX_OPEN_ANONYMOUS_ORDERS_PER_PHONE:
         raise HTTPException(
@@ -204,11 +212,88 @@ async def create_public_transaction(
     slug: str, payload, *, _transaction_id=None, _whatsapp_conversation_id=None,
     _expected_subtotal=None, _require_items=False,
 ) -> dict:
-    db = get_database()
     tenant = await _get_published_tenant(slug)
+    token = str(getattr(payload, "conversationId", None) or "").strip()
+    review_id = getattr(payload, "reviewId", None)
+    if not token:
+        if review_id:
+            raise HTTPException(422, "A guest chat review requires its chat session.")
+        attempt_id = getattr(payload, "attemptId", "")
+        if attempt_id:
+            return await _submit_storefront_attempt(tenant, payload, attempt_id, require_items=_require_items)
+        return await _create_public_transaction(
+            tenant, payload, _transaction_id=_transaction_id, _whatsapp_conversation_id=_whatsapp_conversation_id,
+            _expected_subtotal=_expected_subtotal, _require_items=_require_items,
+        )
+
+    db = get_database()
+    guest = await db.conversations.find_one({
+        "publicSessionToken": token, "tenantId": tenant["_id"], "channel": "website", "customerUserId": None,
+    })
+    if not guest:
+        raise HTTPException(404, "Guest chat session not found. Refresh chat before ordering.")
+    if not ObjectId.is_valid(review_id):
+        raise HTTPException(409, "Ask to check out in chat and review your cart before confirming.")
+    async with shopping_conversation_lock(guest) as locked:
+        order_id = ObjectId(review_id)
+        previous = await db.transactions.find_one({
+            "_id": order_id, "tenantId": tenant["_id"], "guestChatConversationId": locked["_id"],
+        })
+        if previous:
+            if not previous.get("inventoryStatus") or previous.get("inventoryOperation"):
+                raise HTTPException(409, "This order is still being checked. Contact the business if this continues.")
+            await _clear_guest_review(db, locked, previous)
+            return _public_transaction_result(previous)
+        return await _create_public_transaction(tenant, payload, _transaction_id=order_id, _require_items=True,
+                                                chat_snapshot=locked)
+
+
+async def _submit_storefront_attempt(tenant, payload, attempt_id, *, require_items):
+    db = get_database()
+    order_id = ObjectId(hashlib.sha256(f"storefront:{tenant['_id']}:{attempt_id}".encode()).hexdigest()[:24])
+    digest = hashlib.sha256(
+        json.dumps(payload.model_dump(mode="json", exclude={"attemptId"}), sort_keys=True).encode()
+    ).hexdigest()
+
+    async def place(session):
+        previous = await db.transactions.find_one(
+            {"_id": order_id, "tenantId": tenant["_id"], "source": "website"}, session=session,
+        )
+        if previous:
+            if previous.get("storefrontRequestDigest") != digest:
+                raise HTTPException(409, "This submission belongs to a different request. Review the storefront form.")
+            return previous, False
+        created = await _create_public_transaction(
+            tenant, payload, _transaction_id=order_id, _require_items=require_items,
+            _session=session, _request_digest=digest,
+        )
+        return created, True
+
+    transaction, created = await atomic_checkout(db, place)
+    if created:
+        await after_public_transaction(tenant, payload, transaction)
+    return _public_transaction_result(transaction)
+
+
+async def _create_public_transaction(
+    tenant, payload, *, _transaction_id=None, _whatsapp_conversation_id=None, _expected_subtotal=None,
+    _require_items=False, chat_snapshot=None, _session=None, _request_digest="",
+) -> dict:
+    db = get_database()
+    db_options = {"session": _session} if _session is not None else {}
     requested_payment = getattr(payload, "paymentMethod", None)
     if not payload.items and (_require_items or requested_payment):
         raise HTTPException(422, "Select at least one item before placing an order or choosing payment.")
+    requested_items = payload.items
+    if chat_snapshot:
+        review = chat_snapshot.get("pendingOrderDraft") or {}
+        saved = (chat_snapshot.get("basketDraft") or {}).get("items") or []
+        submitted = [line if isinstance(line, dict) else line.model_dump() for line in payload.items]
+        if (review.get("reviewId") != payload.reviewId or not saved
+                or guest_line_terms(saved) != guest_line_terms(submitted)
+                or guest_line_terms(saved) != guest_line_terms(review["items"])):
+            raise HTTPException(409, "Your cart changed. Ask to check out again and review the updated order.")
+        requested_items = saved
     if payload.items:
         await ensure_tenant_module_enabled(tenant["_id"], "items")
     now = datetime.now(UTC)
@@ -218,13 +303,27 @@ async def create_public_transaction(
     normalized_custom_fields = await validate_custom_values_for_tenant_oid(tenant["_id"], "transactions", "transaction", payload.customFields or {}, form_only=True)
     if not normalized_custom_fields["valid"]:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=normalized_custom_fields["errors"])
-    resolved_items, transaction_items, subtotal = (
-        await resolve_requested_order_items(tenant, payload.items, db) if payload.items else ([], [], 0)
-    )
+    try:
+        resolved_items, transaction_items, subtotal = (
+            await resolve_requested_order_items(tenant, requested_items, db, **db_options) if requested_items else ([], [], 0)
+        )
+    except HTTPException as exc:
+        if not chat_snapshot or exc.status_code not in {404, 422}:
+            raise
+        raise HTTPException(409, "Some items are no longer available. Update your cart and check out again.") from exc
+    if not chat_snapshot and any(
+        not saved_cart_selection_matches(requested if isinstance(requested, dict) else requested.model_dump(), resolved)
+        for requested, resolved in zip(requested_items, transaction_items)
+    ):
+        raise HTTPException(409, "An item option changed. Refresh the catalog and choose the option again.")
     if _expected_subtotal is not None and subtotal != _expected_subtotal:
         raise HTTPException(409, "Prices changed. Review the updated cart before confirming.")
     requested_transaction_type = normalize_transaction_type(getattr(payload, "transactionType", None))
     transaction_type = infer_transaction_type(requested_transaction_type, resolved_items)
+    if chat_snapshot:
+        if (guest_line_terms(review["items"], priced=True) != guest_line_terms(transaction_items, priced=True)
+                or review.get("transactionType") != transaction_type):
+            raise HTTPException(409, "Your cart or its prices changed. Ask to check out again and review the updated order.")
     payment_options = {}
     payment_preference = {}
     if transaction_type == "inquiry" and requested_payment:
@@ -235,26 +334,22 @@ async def create_public_transaction(
         available_methods = [m.get("code") for m in (payment_options.get("methods") or [])]
         from app.services.stripe_checkout_service import validate_chat_payment
         validate_chat_payment(payment_preference["method"], transaction_type, transaction_items, subtotal, available_methods=available_methods)
-    chat_token = str(getattr(payload, "conversationId", None) or "").strip()
-    chat_query = {"publicSessionToken": chat_token, "tenantId": tenant["_id"], "channel": "website", "customerUserId": None}
-    chat_snapshot = None
-    if chat_token:
-        chat_snapshot = await db.conversations.find_one(chat_query)
-        if not chat_snapshot:
-            raise HTTPException(404, "Guest chat session not found. Refresh chat before ordering.")
-    await _guard_anonymous_order_volume(db, tenant, payload)
+    await _guard_anonymous_order_volume(db, tenant, payload, **db_options)
     # No cart exists here to claim, so the submission itself is claimed. Without this a
     # double POST created two orders and reserved the stock twice.
-    await claim_order_submission(
-        db,
-        tenant["_id"],
-        [
-            str(getattr(payload, "customerPhone", "") or ""),
-            str(getattr(payload, "customerEmail", "") or ""),
-            str(subtotal),
-            *(f"{line.get('itemId')}x{line.get('quantity')}" for line in transaction_items),
-        ],
-    )
+    if _transaction_id is None:
+        await claim_order_submission(
+            db,
+            tenant["_id"],
+            [
+                str(getattr(payload, "customerPhone", "") or ""),
+                str(getattr(payload, "customerEmail", "") or ""),
+                str(subtotal),
+                json.dumps(guest_line_terms(transaction_items), sort_keys=True, default=str),
+                json.dumps([transaction_type, normalized_fulfillment, payment_preference.get("method"),
+                            normalized_custom_fields["values"], normalized_notes], sort_keys=True, default=str),
+            ],
+        )
 
     transaction = {
         "tenantId": tenant["_id"],
@@ -263,7 +358,7 @@ async def create_public_transaction(
         "customerUserId": None,
         "customerProfileId": None,
         "transactionType": transaction_type,
-        "transactionNumber": await generate_transaction_number(tenant["_id"], transaction_type),
+        "transactionNumber": await generate_transaction_number(tenant["_id"], transaction_type, **db_options),
         "source": "website",
         "status": get_initial_transaction_status(transaction_type),
         "items": transaction_items,
@@ -311,21 +406,35 @@ async def create_public_transaction(
     }
     if chat_snapshot:
         transaction["chatCheckout"] = True
+        transaction["guestChatConversationId"] = chat_snapshot["_id"]
     if payment_preference.get("method") == "stripe_test" and transaction_type == "order":
         from app.core.config import settings as app_settings
         transaction["reservationExpiresAt"] = now + timedelta(minutes=app_settings.stripe_unpaid_reservation_minutes)
         transaction["reservationPolicy"] = "stripe_unpaid_timeout"
     if _transaction_id is not None:
         transaction["_id"] = _transaction_id
+    if _request_digest:
+        transaction["storefrontRequestDigest"] = _request_digest
     if _whatsapp_conversation_id is not None:
         transaction["whatsappConversationId"] = _whatsapp_conversation_id
         transaction["channel"] = "whatsapp"
-    transaction["_id"] = (await db.transactions.insert_one(transaction)).inserted_id
+    transaction["_id"] = (await db.transactions.insert_one(transaction, **db_options)).inserted_id
     try:
-        transaction = await reserve_transaction_stock(transaction, None)
+        transaction = await reserve_transaction_stock(transaction, None, **db_options)
     except Exception:
-        await db.transactions.delete_one({"_id": transaction["_id"]})
+        if _session is None:
+            await db.transactions.delete_one({"_id": transaction["_id"]})
         raise
+    if _session is not None:
+        return transaction
+    if chat_snapshot:
+        await _clear_guest_review(db, chat_snapshot, transaction)
+    await after_public_transaction(tenant, payload, transaction)
+    return _public_transaction_result(transaction)
+
+
+async def after_public_transaction(tenant, payload, transaction):
+    transaction_type = transaction["transactionType"]
     # Everything past this point is a side effect. The order exists and its stock is
     # reserved, so a failure here must not surface as an error to a caller whose order
     # was actually placed - they retry, and the stock is reserved twice.
@@ -355,27 +464,26 @@ async def create_public_transaction(
 
     except Exception:
         logger.exception("Post-order steps failed for %s.", transaction.get("transactionNumber"))
-    # Cleanup is independent of notifications and compare-and-set protects any
-    # new basket edits made while the transaction was being created.
-    if chat_snapshot:
-        try:
-            from app.core.cart_lines import cart_line_key
-            def identities(lines):
-                return sorted(str(cart_line_key(line)) for line in lines)
-            basket = (chat_snapshot.get("basketDraft") or {}).get("items") or []
-            draft = (chat_snapshot.get("pendingOrderDraft") or {}).get("items") or []
-            clear = {"pendingOrderDraft": {}, "summary": f"Draft confirmed as {transaction['transactionNumber']}.", "updatedAt": now, "lastMessageAt": now}
-            if basket and identities(basket) == identities(transaction_items) and (not draft or identities(draft) == identities(transaction_items)):
-                clear.update({"basketDraft": {"items": [], "updatedAt": now}, "checkoutDraft": {}, "pendingBasketConfirmation": {}})
-            snapshot_query = {**chat_query, "_id": chat_snapshot["_id"]}
-            for key in ("basketDraft", "pendingOrderDraft", "pendingBasketConfirmation", "checkoutDraft"):
-                snapshot_query[key] = chat_snapshot[key] if key in chat_snapshot else {"$exists": False}
-            await db.conversations.update_one(snapshot_query, {"$set": clear})
-        except Exception:
-            logger.exception("Guest chat checkout cleanup failed for %s.", transaction.get("transactionNumber"))
+
+
+async def _clear_guest_review(db, conversation, order):
+    now = datetime.now(UTC)
+    try:
+        await db.conversations.update_one(
+            {"_id": conversation["_id"], "shoppingLease.token": conversation["shoppingLease"]["token"],
+             "pendingOrderDraft.reviewId": str(order["_id"])},
+            {"$set": {"pendingOrderDraft": {}, "basketDraft": {"items": [], "updatedAt": now},
+                      "checkoutDraft": {}, "pendingBasketConfirmation": {},
+                      "summary": f"Order {order['transactionNumber']} was placed.", "updatedAt": now, "lastMessageAt": now}},
+        )
+    except Exception:
+        logger.exception("Guest chat checkout cleanup failed for %s.", order.get("transactionNumber"))
+
+
+def _public_transaction_result(transaction):
     result = customer_order_view(transaction)
     from app.services.stripe_checkout_service import public_payment_token
-    if transaction_items and transaction_type != "inquiry":
+    if transaction.get("items") and transaction.get("transactionType") != "inquiry":
         result["paymentAccessToken"] = public_payment_token(transaction)
     return result
 

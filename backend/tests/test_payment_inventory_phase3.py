@@ -21,6 +21,7 @@ from app.integrations.payments.provider_base import PaymentContext, PaymentProvi
 from app.integrations.payments.providers import StripeProvider, stripe_minor_units
 from app.schemas.public_website_schema import PublicOrderRequest
 from app.services import payment_service, stripe_checkout_service
+from app.services.public_chat_checkout import build_guest_review
 from tests.local_mongo import local_test_mongo_uri
 from tests.preview_fixtures import seed_preview_records
 
@@ -386,6 +387,13 @@ class PaymentInventoryGuestCheckoutMongoTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stripe_amount_too_small_rejection_reconciles_safely_without_duplicate_order(self):
         guest_init = (await self.http.get("/api/v1/public/businesses/preview-shop/chat")).json()["data"]
+        tenant = await self.db.tenants.find_one({"slug": "preview-shop"})
+        saved_line = {"itemId": self.widget["_id"], "quantity": 1}
+        review = await build_guest_review(tenant, {"lines": [saved_line]}, self.db)
+        await self.db.conversations.update_one(
+            {"publicSessionToken": guest_init["conversation"]["id"]},
+            {"$set": {"basketDraft": {"items": [saved_line]}, "pendingOrderDraft": review}},
+        )
         order = (
             await self.http.post(
                 "/api/v1/public/businesses/preview-shop/orders",
@@ -394,6 +402,7 @@ class PaymentInventoryGuestCheckoutMongoTests(unittest.IsolatedAsyncioTestCase):
                     "customerPhone": "03001234567",
                     "customerEmail": "",
                     "conversationId": guest_init["conversation"]["id"],
+                    "reviewId": review["reviewId"],
                     "paymentMethod": "stripe_test",
                     "items": [{"itemId": str(self.widget["_id"]), "quantity": 1}],
                     "fulfillment": {"type": "none", "address": {}},

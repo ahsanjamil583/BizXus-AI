@@ -132,7 +132,6 @@ async def create_indexes() -> None:
     # Re-running the same sheet must not double the books, so both duplicate signatures
     # are indexed rather than scanned.
     await _ensure_index(db.transactions, [("tenantId", 1), ("importSignature.orderNumber", 1)])
-    await _ensure_index(db.transactions, [("tenantId", 1), ("importSignature.fingerprint", 1)])
     await _ensure_index(db.order_imports, [("tenantId", 1), ("createdAt", -1)])
     # One confirmation per order, per event, per channel. The claim is written before the
     # message is sent, so a replayed gateway callback loses this race and sends nothing.

@@ -4,6 +4,12 @@ BizXusAI is a generalized, multi-tenant SaaS business automation platform for Pa
 
 The project is implemented phase-wise. The current package includes phases through **Phase 32: Critical Bug Fixes and Flow Stabilization**.
 
+## Chat and ordering audit
+
+The audit of commit `2228977` found working chat and checkout paths alongside defects that can show the wrong total, select the wrong variant, interrupt payment after an order is saved, or leave transaction records inconsistent. The report covers each channel, links to the affected code, and records what was verified locally. [Read the chat and ordering audit](docs/workflow-audit/README.md).
+
+The follow-up chat audit groups prompt, product matching, and reply issues by severity. It includes examples and acceptance checks for each fix. [Read the chat response audit](docs/workflow-audit/chat-response-audit.md).
+
 ## Current Completion Scope
 
 Implemented in this latest codebase:
@@ -152,6 +158,10 @@ Backend: http://localhost:8000/api/v1/health
 ```
 
 ## Key Dashboard Routes
+
+Platform admins can open **Configuration → AI Model Settings** at `/admin/ai-models` to set the API key and model ID for Groq and NVIDIA. Groq is preferred by default. A sole configured provider is used automatically. When both are configured, the selected provider runs first and the other can take over when it cannot supply a usable response.
+
+The backend encrypts API keys before saving them to MongoDB. To save keys, use a private, persistent `JWT_SECRET_KEY` or set a dedicated `AI_SETTINGS_ENCRYPTION_KEY` to a Fernet key. You can generate a dedicated key locally with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Use the same encryption configuration on each backend that shares the database. Environment keys remain available until replaced or removed in the admin page. WhatsApp audio transcription uses Groq.
 
 ```text
 /dashboard/deployment-readiness

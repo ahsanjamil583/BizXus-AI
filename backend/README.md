@@ -16,6 +16,9 @@ if (!(Test-Path .env)) { Copy-Item .env.example .env }
 python -m uvicorn app.main:app --reload
 ```
 
+Checkout, cashier sales, owner order updates, and spreadsheet order imports require a MongoDB replica set or sharded cluster.
+The [local Docker Compose configuration](../docker-compose.local.yml) starts a development replica set.
+
 For two computers sharing the existing Atlas database, follow
 [shared Atlas setup](../docs/shared-atlas-setup.md). Keep the Atlas URI private and
 unchanged, configure the same private JWT key on both backends, and enable shared

@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from bson import ObjectId
 from fastapi import HTTPException
 
-from app.core.cart_lines import build_cart_line, cart_line_key
+from app.core.cart_lines import build_cart_line, cart_line_key, commercial_lines
 from app.core.object_ids import parse_object_id, serialize_document
 from app.core.public_views import customer_order_view
 from app.db.atomic_checkout import atomic_checkout
@@ -43,13 +43,6 @@ logger = logging.getLogger(__name__)
 
 def conflict():
     return HTTPException(409, "The cart, checkout details or catalog changed. Review the current order again.")
-
-
-def commercial_lines(lines):
-    """Only commercial terms, not volatile stock snapshots or private fields."""
-    keys = ("itemId", "name", "quantity", "unitPrice", "currency", "subtotal",
-            "selectedVariantIndex", "selectedVariantName", "selectedOptions", "variantSku")
-    return [{key: line[key] for key in keys if key in line} for line in lines]
 
 
 @asynccontextmanager

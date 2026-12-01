@@ -10,9 +10,34 @@ disagree about whether two variants are one row or two.
 
 from __future__ import annotations
 
+import json
+from hashlib import sha256
 from uuid import uuid4
 
 from app.services.smart_order_service import resolve_requested_variant
+
+
+def commercial_lines(lines):
+    """Select the product, variant, and prices the customer reviews."""
+    keys = ("itemId", "name", "quantity", "unitPrice", "currency", "subtotal",
+            "selectedVariantIndex", "selectedVariantName", "selectedOptions", "variantSku")
+    return [{key: line[key] for key in keys if key in line} for line in lines]
+
+
+def cart_checkout_quote(version, lines):
+    terms = json.dumps([version, commercial_lines(lines)], sort_keys=True, separators=(",", ":"), default=str)
+    return sha256(terms.encode("utf-8")).hexdigest()
+
+
+def saved_cart_selection_matches(saved, resolved):
+    """Honor saved identity fields, including carts created before all fields were stored."""
+    index = saved.get("selectedVariantIndex")
+    if index not in (None, "") and str(index) != str(resolved.get("selectedVariantIndex")):
+        return False
+    for key in ("variantSku", "selectedVariantName", "selectedOptions"):
+        if saved.get(key) and saved[key] != resolved.get(key):
+            return False
+    return True
 
 
 def cart_line_key(line: dict) -> tuple:

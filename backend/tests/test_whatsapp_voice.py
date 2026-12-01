@@ -13,6 +13,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from app.api.v1.router import api_router
 from app.core.config import Settings
 from app.db import mongodb
+from app.services import model_settings_service
 from app.services import whatsapp_voice_service as voice
 
 
@@ -29,6 +30,7 @@ class WhatsAppVoiceTests(unittest.IsolatedAsyncioTestCase):
         self.patches = [
             patch.object(mongodb, "database", self.db),
             patch.object(voice, "settings", self.config),
+            patch.object(model_settings_service, "settings", self.config),
             patch.object(voice, "check_rate_limit", AsyncMock(return_value=(True, 0))),
         ]
         for p in self.patches:

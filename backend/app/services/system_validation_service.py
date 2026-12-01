@@ -6,6 +6,7 @@ from typing import Any
 from app.ai.rag.chroma_client import chroma_client
 from app.core.config import settings
 from app.db.mongodb import get_database, get_mongo_status
+from app.services.model_settings_service import configured_provider_order, load_model_settings
 
 SAFE_PROVIDER_VALUES = {"mock", "baileys", "http", "local", "imagekit", "disabled", ""}
 
@@ -144,6 +145,9 @@ async def _disconnected_whatsapp_integrations(mongo: dict[str, Any]) -> list[str
 
 async def build_readiness_report() -> dict[str, Any]:
     mongo = await get_mongo_status()
+    preferred, credentials = await load_model_settings()
+    provider_order = configured_provider_order(preferred, credentials)
+    active_provider = provider_order[0] if provider_order else ("openai" if settings.openai_api_key else None)
     chroma = chroma_client.status()
     upload_dir = _directory_status(settings.local_upload_dir)
     temp_dir = _directory_status(settings.temp_upload_dir)
@@ -295,8 +299,12 @@ async def build_readiness_report() -> dict[str, Any]:
             },
             "ai": {
                 "openaiKey": _mask_secret(settings.openai_api_key),
-                "groqKey": _mask_secret(settings.groq_api_key),
-                "model": settings.groq_model or settings.openai_model,
+                "groqKey": _mask_secret(credentials["groq"].api_key),
+                "nvidiaKey": _mask_secret(credentials["nvidia"].api_key),
+                "provider": active_provider,
+                "model": credentials[active_provider].model if active_provider in credentials else (
+                    settings.openai_model if active_provider == "openai" else None
+                ),
                 "embeddingModel": settings.openai_embedding_model,
             },
         },

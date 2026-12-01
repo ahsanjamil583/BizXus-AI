@@ -38,6 +38,7 @@ class CustomerOrderCreateRequest(BaseModel):
 
     tenantId: str
     cartVersion: str | None = Field(default=None, pattern=r"^[a-f0-9]{24}:(?:initial|[a-f0-9]{24})$")
+    checkoutQuote: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     transactionType: str = "auto"
     paymentMethod: str | None = None
     fulfillment: dict = Field(default_factory=dict)

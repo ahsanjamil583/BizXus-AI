@@ -351,7 +351,9 @@ class StripeCheckoutIntegrationTests(IsolatedAsyncioTestCase):
         response = await self.http.post("/api/v1/customer/cart/items", json={"tenantId": str(self.tenant["_id"]), "itemId": str(item["_id"]), "quantity": 2}, headers=self.headers())
         self.assertEqual(response.status_code, 200, response.text)
         with patch.object(settings, "stripe_secret_key", ""):
-            body = {"tenantId": str(self.tenant["_id"]), "paymentMethod": "cod", "fulfillment": {"type": "none"}}
+            cart = response.json()["data"][0]
+            body = {"tenantId": str(self.tenant["_id"]), "cartVersion": cart["cartVersion"], "checkoutQuote": cart["checkoutQuote"],
+                    "paymentMethod": "cod", "fulfillment": {"type": "none"}}
             rejected = await self.http.post("/api/v1/customer/transactions", json={**body, "paymentMethod": "manual_bank"}, headers=self.headers())
             self.assertEqual(rejected.status_code, 422, rejected.text)
             response = await self.http.post("/api/v1/customer/transactions", json=body, headers=self.headers())
@@ -361,7 +363,8 @@ class StripeCheckoutIntegrationTests(IsolatedAsyncioTestCase):
             self.assertEqual(data["paymentStatus"], "unpaid")
             self.assertEqual(data["paymentSummary"]["paid"], 0)
             duplicate = await self.http.post("/api/v1/customer/transactions", json=body, headers=self.headers())
-            self.assertEqual(duplicate.status_code, 422)
+            self.assertEqual(duplicate.status_code, 200, duplicate.text)
+            self.assertEqual(duplicate.json()["data"]["id"], data["id"])
             self.assertEqual(await self.db.transactions.count_documents({"customerUserId": self.users["customer"]["_id"]}), 1)
             stock = await self.db.items.find_one({"_id": item["_id"]})
             self.assertEqual(stock["stock"]["reservedQuantity"], 4)

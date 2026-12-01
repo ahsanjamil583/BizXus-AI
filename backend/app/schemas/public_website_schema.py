@@ -44,3 +44,5 @@ class PublicOrderRequest(BaseModel):
     notes: str = ""
     customFields: dict = Field(default_factory=dict)
     conversationId: str | None = None
+    reviewId: str | None = None
+    attemptId: str = Field(default="", pattern=r"^(?:[0-9a-f]{24})?$")

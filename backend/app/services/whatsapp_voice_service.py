@@ -14,6 +14,7 @@ from app.core.module_guard import ensure_tenant_ai_budget, ensure_tenant_module_
 from app.core.object_ids import parse_object_id
 from app.core.rate_limit import RateLimitRule, check_rate_limit
 from app.db.mongodb import get_database
+from app.services.model_settings_service import load_model_settings
 
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
 MAX_AUDIO_SECONDS = 120
@@ -63,13 +64,15 @@ async def transcribe_voice(data: bytes) -> dict:
     if not data or len(data) > MAX_AUDIO_BYTES:
         raise HTTPException(413, "Voice notes must be nonempty and at most 10MB.")
     extension, mime = audio_extension(data)
-    if not settings.groq_api_key:
-        raise HTTPException(503, "Voice transcription is unavailable. Configure GROQ_API_KEY on the backend.")
+    _, providers = await load_model_settings()
+    api_key = providers["groq"].api_key
+    if not api_key:
+        raise HTTPException(503, "Voice transcription is unavailable. Configure a Groq API key in AI Model Settings.")
     try:
         async with httpx.AsyncClient(timeout=45) as client:
             response = await client.post(
                 "https://api.groq.com/openai/v1/audio/transcriptions",
-                headers={"Authorization": f"Bearer {settings.groq_api_key}"},
+                headers={"Authorization": f"Bearer {api_key}"},
                 files={"file": (f"voice.{extension}", data, mime)},
                 data={"model": settings.whatsapp_voice_stt_model, "response_format": "verbose_json", "temperature": "0"},
             )

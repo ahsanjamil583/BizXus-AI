@@ -230,7 +230,17 @@ class Phase25StockPaymentsTests(unittest.IsolatedAsyncioTestCase):
         )
         payload = SimpleNamespace(status=None, paymentStatus="refunded", internalNotes="")
 
+        session = object()
+
+        async def run_update(db, callback):
+            return await callback(session)
+
         with (
+            patch("app.services.transaction_service.atomic_checkout", new=run_update),
+            patch("app.services.transaction_service.write_reconciling_payment_record", AsyncMock(return_value={"amount": 250})),
+            patch("app.services.transaction_service.close_cod_records_for_transaction", AsyncMock()),
+            patch("app.services.transaction_service._calculate_payment_summary", AsyncMock(return_value={"refunded": 250})),
+            patch("app.services.transaction_service.summarize_payment_records_for_transaction", AsyncMock(return_value={})),
             patch("app.services.transaction_service.get_database", return_value=fake_db),
             patch("app.services.transaction_service._ensure_transaction_access", AsyncMock(return_value=(tenant_id, {"_id": tenant_id, "name": "Demo"}))),
             patch("app.services.transaction_service.create_business_notification", AsyncMock()),
@@ -242,6 +252,7 @@ class Phase25StockPaymentsTests(unittest.IsolatedAsyncioTestCase):
             result = await update_transaction(str(tenant_id), str(transaction_id), payload, {"_id": user_id})
 
         restore_mock.assert_awaited_once()
+        self.assertIs(restore_mock.await_args.kwargs["session"], session)
         self.assertEqual(result["paymentStatus"], "refunded")
 
 

@@ -2,7 +2,7 @@
 
 Updated 2 December 2026. This report records the fixes made during the chat and ordering review, the checks that passed, and what still needs verification on the configured deployment.
 
-This report includes work verified in the local working tree. Some referenced source and test files are pending publication.
+The fixes and regression tests described here were verified in the local working tree before being published to staging.
 
 ## Chat and product search
 

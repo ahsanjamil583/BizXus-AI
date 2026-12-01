@@ -70,6 +70,7 @@ class CashierOrderItemRequest(BaseModel):
 
 
 class CashierOrderCreateRequest(BaseModel):
+    attemptId: str = Field(default="", pattern=r"^(?:[0-9a-f]{24})?$")
     customerName: str = Field(default="", max_length=120)
     customerPhone: str = Field(default="", max_length=30)
     customerEmail: str = Field(default="", max_length=200)

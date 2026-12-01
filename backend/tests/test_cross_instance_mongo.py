@@ -181,8 +181,11 @@ class CrossInstanceMongoTests(unittest.TestCase):
         self.request(0, "PUT", f"/tenants/{business_a['id']}/items/{item['id']}", a, json={"price": 150})
         self.assertEqual(self.request(1, "GET", f"/customer/businesses/{business_a['slug']}/items/{item['id']}", shopper).json()["data"]["price"], 150)
 
-        self.request(0, "POST", "/customer/cart/items", shopper, json={"tenantId": business_a["id"], "itemId": item["id"], "quantity": 2})
-        order = self.request(1, "POST", "/customer/transactions", shopper, json={"tenantId": business_a["id"], "paymentMethod": "cod", "fulfillment": {"type": "none"}}).json()["data"]
+        cart = self.request(0, "POST", "/customer/cart/items", shopper, json={"tenantId": business_a["id"], "itemId": item["id"], "quantity": 2}).json()["data"][0]
+        order = self.request(1, "POST", "/customer/transactions", shopper, json={
+            "tenantId": business_a["id"], "cartVersion": cart["cartVersion"], "checkoutQuote": cart["checkoutQuote"],
+            "paymentMethod": "cod", "fulfillment": {"type": "none"},
+        }).json()["data"]
         self.assertEqual(order["pricing"]["total"], 300)
         self.assertEqual(self.request(0, "GET", f"/customer/transactions/{order['id']}", shopper).json()["data"]["id"], order["id"])
         transactions = self.request(0, "GET", f"/tenants/{business_a['id']}/transactions", a).json()["data"]

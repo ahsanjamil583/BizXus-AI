@@ -84,6 +84,9 @@ def create_app() -> FastAPI:
         individual inputs.
         """
         errors = exc.errors()
+        if request.url.path == f"{settings.api_v1_prefix}/admin/ai-models":
+            # Validation errors can contain the submitted secret or the entire request.
+            return JSONResponse(status_code=422, content={"detail": "Check the provider, model ID, and API key fields."})
         messages = []
         for error in errors:
             field = ".".join(str(part) for part in error.get("loc", ()) if part not in ("body", "query", "path"))

@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 
 from app.ai.agents.tools import (
+    PRICE_PHRASE,
     PRODUCT_FAMILY_SYNONYMS,
     expand_family_tokens,
     extract_requested_attributes,
@@ -29,7 +30,7 @@ class ReferenceResolution:
     offer_marketplace: bool = False
 
 
-REFERENCE = re.compile(r"\b(?:it|its|this(?: item| product| mobile| shirt| one)?|that (?:item|product|one)|these|those|both|them|yeh|ye|iska|iski|iske|is ki|is ka|is ke|iss|dono|in dono|us ki|us ka)\b")
+REFERENCE = re.compile(r"\b(?:it|its|this(?: item| product| mobile| shirt| one)?|that (?:item|product|one)|these|those|both|them|yeh|ye|iska|iski|iske|is ki|is ka|is ke|iss|dono|in dono|us ki|us ka|wohi|wahi|usi)\b")
 ORDINAL = re.compile(r"\b(?:first|second|third|fourth|fifth|last|1st|2nd|3rd|4th|5th|pehla|pehli|pehle|pehlay|dusra|doosra|dusri|doosri|dusre|doosray|teesra|teesri|teesre|tisra|tisri|tisre|chautha|chauthi|panchwa|paanchwa|akhri|aakhri)(?: (?:one|item|product|products|wala|wali|wale))?\b")
 ORDINALS = {word: i for i, words in enumerate((
     "first 1st pehla pehli pehle pehlay",
@@ -52,6 +53,9 @@ STATUS = {"in_stock": "In stock", "low_stock": "Low stock", "out_of_stock": "Out
 
 def _id(item):
     return str(item["_id"])
+
+
+NOISE.update({"mein", "main", "mai", "wohi", "wahi", "usi"})
 
 
 def _terms(text):
@@ -373,7 +377,9 @@ def resolve_shopping_references(message, context, items, ranked, *, language="en
     # Maintain comparisons for ordinal follow-ups; explicit new product selections clear them.
     comparisons = list(context.comparison_item_ids) if ordinal or (focus and _id(focus) == _id(selected)) else []
     reply = None
-    if not action and ((DETAIL.search(text) and not re.search(r"\b(?:warranty|return policy)\b", text)) or re.search(r"\b(?:how much|kitne ka|kitni ki)\b", text)
-                       or (re.search(r"\b(?:price|qeemat|cost)\b", text) and selected.get("variants") and (enriched.get("agentMatchedVariant") or {}).get("matchScore", 0) <= 1)):
+    price_question = PRICE_PHRASE.search(text) or re.search(r"\b(?:price|qeemat|cost)\b", text)
+    variant_unspecified = selected.get("variants") and (enriched.get("agentMatchedVariant") or {}).get("matchScore", 0) <= 1
+    if not action and ((DETAIL.search(text) and not re.search(r"\b(?:warranty|return policy)\b", text))
+                       or (price_question and variant_unspecified)):
         reply = _describe(selected, details=True) + ("\n\nOther details are not listed in the catalog; ask the business for confirmation." if not roman else "\n\nBaaki details business se confirm kar lein.")
     return ReferenceResolution([enriched], focus_id=_id(selected), comparison_ids=comparisons, update_context=True, reply=reply)

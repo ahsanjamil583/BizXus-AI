@@ -45,7 +45,7 @@ export function GuestChatPaymentPanel({ slug, payment, onResolved }) {
     <div className="flex flex-wrap gap-2">
       {!permanentBlocked && <button type="button" className="ui-btn-primary" disabled={busy} onClick={() => act("retry")}>Open Stripe test checkout</button>}
       <button type="button" className="ui-btn-secondary" disabled={busy} onClick={() => act("check")}>Check payment status</button>
-      {payment.type === "order" && <button type="button" className="ui-btn-secondary" disabled={busy} onClick={() => setConfirmCancel(v => !v)}>Cancel unpaid order</button>}
+      {payment.type === "order" && payment.canCancel !== false && <button type="button" className="ui-btn-secondary" disabled={busy} onClick={() => setConfirmCancel(v => !v)}>Cancel unpaid order</button>}
     </div>
     {confirmCancel && <div className="space-y-2 text-sm"><p>Cancel this order and release its reserved items? Any payment must first be verified as unpaid.</p><button type="button" className="ui-btn-secondary" disabled={busy} onClick={() => act("cancel")}>Confirm cancellation</button></div>}
     <p className="text-xs text-slate-500">Keep this browser tab for your private payment reference. If it expires, contact the business with your order number.</p>

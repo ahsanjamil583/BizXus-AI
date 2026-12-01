@@ -137,7 +137,11 @@ async def shopping_conversation_lock(conversation: dict):
     conversations = get_database().conversations
     now = datetime.now(UTC)
     token = ObjectId()
-    query = {**_owned_chat_query(conversation["customerUserId"]), "_id": conversation["_id"]}
+    if conversation.get("channel") == "website":
+        query = {"channel": "website", "tenantId": conversation["tenantId"], "customerUserId": None,
+                 "publicSessionToken": conversation["publicSessionToken"], "_id": conversation["_id"]}
+    else:
+        query = {**_owned_chat_query(conversation["customerUserId"]), "_id": conversation["_id"]}
     locked = await conversations.find_one_and_update(
         {**query, **unlocked_shopping_conversation(now)},
         {"$set": {"shoppingLease": {"token": token, "expiresAt": now + timedelta(minutes=5)}}},

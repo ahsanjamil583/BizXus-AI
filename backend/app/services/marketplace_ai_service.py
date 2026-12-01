@@ -9,10 +9,12 @@ from urllib.parse import unquote, urlsplit
 
 from app.ai.agents.tools import (
     PRODUCT_FAMILY_SYNONYMS,
+    chat_responses,
     detect_language_mode,
     extract_budget_constraint,
     extract_requested_attributes,
     generate_groq_response,
+    generate_nvidia_response,
     generate_openai_response,
     normalize_message_text,
     price_matches_budget,
@@ -397,8 +399,10 @@ async def plan_query(text: str, history: list[dict]) -> tuple[dict, str]:
     # when resolving a reference and keep catalog descriptions out of planning.
     history = [m for m in history if m.get("sender") == "customer"][-5:] if fallback["usePrevious"] else []
     latest = normalize_message_text(text)
-    for provider, name in ((generate_openai_response, "openai"), (generate_groq_response, "groq")):
-        response = await provider(PLAN_PROMPT, text, history)
+    async for response, name in chat_responses(
+        PLAN_PROMPT, text, history, openai=generate_openai_response,
+        groq=generate_groq_response, nvidia=generate_nvidia_response,
+    ):
         if response:
             try:
                 raw = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", response.strip()))

@@ -56,6 +56,51 @@ async function fixture(page, role) {
   return { getUser: () => user, getProfile: () => profile, getTenant: () => tenant };
 }
 
+test("admin saves provider settings, switches the default, and removes a key", async ({ page }) => {
+  await fixture(page, "admin");
+  const settings = {
+    preferredProvider: "groq", activeProvider: "groq", fallbackProvider: null, canSaveKeys: true,
+    providers: {
+      groq: { model: "fixture/groq", hasKey: true, keySource: "saved" },
+      nvidia: { model: "fixture/original-nvidia", hasKey: false, keySource: "none" },
+    },
+  };
+  const writes = [];
+  await page.route("**/api/v1/admin/ai-models", async route => {
+    if (route.request().method() === "PUT") {
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      if (body.preferredProvider) settings.preferredProvider = body.preferredProvider;
+      if (body.nvidia?.apiKey) settings.providers.nvidia = { model: body.nvidia.model, hasKey: true, keySource: "saved" };
+      if (body.nvidia?.removeKey) settings.providers.nvidia = { ...settings.providers.nvidia, hasKey: false, keySource: "none" };
+      settings.activeProvider = settings.providers[settings.preferredProvider].hasKey ? settings.preferredProvider : "groq";
+      settings.fallbackProvider = settings.activeProvider === "nvidia" ? "groq" : null;
+    }
+    return route.fulfill({ json: { data: settings } });
+  });
+  await page.goto("/admin/ai-models");
+  await expect(page.getByRole("heading", { name: "AI Model Settings" })).toBeVisible();
+  await expect(page.getByLabel("Groq API key")).toHaveValue("");
+  await expect(page.getByRole("radio", { name: "Use NVIDIA as default" })).toBeDisabled();
+
+  const nvidia = page.getByRole("region", { name: "NVIDIA" });
+  await nvidia.getByLabel("Model ID").fill("fixture/nvidia");
+  await nvidia.getByLabel("NVIDIA API key").fill("fake-browser-test-key");
+  await nvidia.getByRole("radio", { name: "Use NVIDIA as default" }).check();
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByText("AI model settings saved.")).toBeVisible();
+  await expect(nvidia.getByText("Active provider")).toBeVisible();
+  await expect(nvidia.getByLabel("NVIDIA API key")).toHaveValue("");
+  expect(writes[0]).toEqual({ preferredProvider: "nvidia", nvidia: { model: "fixture/nvidia", apiKey: "fake-browser-test-key" } });
+
+  await nvidia.getByRole("button", { name: "Remove key" }).click();
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByRole("region", { name: "Groq" }).getByText("Active provider")).toBeVisible();
+  expect(writes[1]).toEqual({ nvidia: { removeKey: true } });
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+});
+
 for (const role of ["owner", "customer", "admin"]) {
   test(`${role} edits personal profile, verifies email and changes password`, async ({ page }) => {
     const state = await fixture(page, role);

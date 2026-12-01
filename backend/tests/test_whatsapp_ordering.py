@@ -55,6 +55,11 @@ class WhatsAppOrderingTests(unittest.IsolatedAsyncioTestCase):
             },
         }
         await self.db.tenants.insert_one(self.tenant)
+        await self.db.modules.insert_many([{"code": code, "isActive": True} for code in ("items", "payments")])
+        await self.db.tenant_modules.insert_many([
+            {"tenantId": self.tenant["_id"], "moduleCode": code, "status": "enabled"}
+            for code in ("items", "payments")
+        ])
         self.item = {
             "_id": ObjectId(),
             "tenantId": self.tenant["_id"],
@@ -285,16 +290,18 @@ class WhatsAppOrderingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_provider_failure_after_persisting_order_does_not_rearm_submission(self):
         await self.ready_checkout()
-        from app.services.public_website_service import create_public_transaction
+        from app.db.atomic_checkout import atomic_checkout
 
         async def lose_response(*args, **kwargs):
-            await create_public_transaction(*args, **kwargs)
-            raise RuntimeError("Synthetic response loss")
+            await atomic_checkout(*args, **kwargs)
+            raise RuntimeError("Synthetic response loss after commit")
 
-        with patch("app.services.public_website_service.create_public_transaction", side_effect=lose_response):
+        with patch("app.services.whatsapp_ordering_service.atomic_checkout", side_effect=lose_response):
             result = await self.say("CONFIRM ORDER")
-        self.assertIn("being checked", result["reply"])
-        await self.say("CONFIRM ORDER")
+        self.assertIn("could not be verified", result["reply"])
+        order = await self.db.transactions.find_one({})
+        result = await self.say("CONFIRM ORDER")
+        self.assertIn(order["transactionNumber"], result["reply"])
         self.assertEqual(await self.db.transactions.count_documents({}), 1)
 
     async def test_a_yes_after_an_unrelated_question_does_not_confirm_an_old_checkout(self):
@@ -338,7 +345,12 @@ class WhatsAppOrderingTests(unittest.IsolatedAsyncioTestCase):
         await self.db.payment_settings.insert_one({"tenantId": self.tenant["_id"], "codEnabled": True, "stripeEnabled": True})
         link = "https://checkout.stripe.com/c/pay/" + "synthetic" * 80
 
+        attempts = []
+
         async def checkout(order_id, user, slug, access_token):
+            attempts.append(order_id)
+            if len(attempts) == 1:
+                raise HTTPException(503, "Synthetic Stripe outage")
             order = await stripe_checkout_service.authorize(order_id, user=user, slug=slug, access_token=access_token)
             self.assertEqual(order["paymentPreference"]["method"], "stripe_test")
             with self.assertRaises(HTTPException):
@@ -355,7 +367,10 @@ class WhatsAppOrderingTests(unittest.IsolatedAsyncioTestCase):
             ready = await self.say("Stripe Test")
             self.assertIn("stripe_test", ready["reply"])
             reply = await self.say("CONFIRM ORDER")
+            self.assertIn("Reply PAYMENT LINK", reply["reply"])
+            reply = await self.say("PAYMENT LINK")
         self.assertIn(link, reply["reply"])
+        self.assertEqual(attempts, [attempts[0], attempts[0]])
         self.assertEqual(await self.db.transactions.count_documents({}), 1)
         self.assertNotEqual((await self.db.transactions.find_one({}))["paymentStatus"], "paid")
 
@@ -428,7 +443,7 @@ class WhatsAppOrderingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("unpaid", result["reply"])
         self.assertEqual(await self.db.transactions.count_documents({}), 1)
 
-    async def test_basket_cleanup_failure_after_order_persistence_never_reopens_checkout(self):
+    async def test_basket_cleanup_failure_aborts_checkout_and_same_review_can_retry(self):
         await self.ready_checkout()
         collection = self.db.conversations
         original = type(collection).update_one
@@ -444,10 +459,62 @@ class WhatsAppOrderingTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(type(collection), "update_one", new=fail_cleanup):
             await self.say("CONFIRM ORDER")
         self.assertTrue(injected)
-        self.assertEqual(await self.db.transactions.count_documents({}), 1)
-        self.assertEqual((await self.conversation())["whatsappCheckout"]["status"], "creating")
+        self.assertEqual(await self.db.transactions.count_documents({}), 0)
+        pending = (await self.conversation())["whatsappCheckout"]
+        self.assertEqual(pending["status"], "ready")
         await self.say("CONFIRM ORDER")
-        await self.say("add Paracetamol")
-        await self.say("yes")
         self.assertEqual(await self.db.transactions.count_documents({}), 1)
-        self.assertEqual((await self.conversation())["basketDraft"]["items"][0]["quantity"], 1)
+        self.assertTrue(await self.db.transactions.find_one({"_id": pending["orderId"]}))
+        self.assertEqual((await self.conversation())["basketDraft"]["items"], [])
+
+    async def test_legacy_creating_without_an_order_retries_the_same_id(self):
+        await self.ready_checkout()
+        conversation = await self.conversation()
+        pending = conversation["whatsappCheckout"]
+        await self.db.conversations.update_one(
+            {"_id": conversation["_id"]}, {"$set": {
+                "whatsappCheckout.status": "creating",
+                "whatsappCheckout.at": datetime.now(UTC) - timedelta(minutes=3),
+            }},
+        )
+        result = await self.say("CONFIRM ORDER")
+        self.assertIn("was created", result["reply"])
+        self.assertTrue(await self.db.transactions.find_one({"_id": pending["orderId"]}))
+        self.assertEqual(await self.db.transactions.count_documents({}), 1)
+
+    async def test_checkout_collects_required_custom_fields_before_review(self):
+        await self.ready_checkout()
+        await self.db.custom_field_definitions.insert_one({
+            "tenantId": self.tenant["_id"], "moduleCode": "transactions", "entityType": "transaction",
+            "key": "delivery_slot", "label": "Delivery slot", "type": "select",
+            "required": True, "options": ["Morning", "Evening"],
+        })
+        result = await self.say("CONFIRM ORDER")
+        self.assertIn("Delivery slot is required", result["reply"])
+        self.assertNotIn("Reply CONFIRM ORDER", result["reply"])
+        self.assertEqual(await self.db.transactions.count_documents({}), 0)
+        result = await self.say("Field delivery_slot: evening")
+        self.assertIn("Delivery slot: Evening", result["reply"])
+        self.assertIn("CONFIRM ORDER", result["reply"])
+        await self.say("CONFIRM ORDER")
+        order = await self.db.transactions.find_one({})
+        self.assertEqual(order["customFields"]["delivery_slot"], "Evening")
+
+    async def test_legacy_creating_with_a_saved_order_repairs_the_checkout(self):
+        await self.ready_checkout()
+        before = await self.conversation()
+        await self.say("CONFIRM ORDER")
+        order = await self.db.transactions.find_one({})
+        await self.db.conversations.update_one(
+            {"_id": before["_id"]}, {"$set": {
+                "whatsappCheckout": {**before["whatsappCheckout"], "status": "creating"},
+                "basketDraft": before["basketDraft"], "checkoutDraft": before["checkoutDraft"],
+            }, "$unset": {"whatsappLastOrderId": ""}},
+        )
+        result = await self.say("CONFIRM ORDER")
+        self.assertIn(order["transactionNumber"], result["reply"])
+        conversation = await self.conversation()
+        self.assertEqual(conversation["whatsappCheckout"]["status"], "completed")
+        self.assertEqual(conversation["basketDraft"]["items"], [])
+        self.assertEqual(await self.db.transactions.count_documents({}), 1)
+        self.assertEqual((await self.db.items.find_one({"_id": self.item["_id"]}))["stock"]["reservedQuantity"], 1)

@@ -200,7 +200,7 @@ class AtomicCheckoutTests(unittest.TestCase):
     def test_conventional_and_ai_checkout_cannot_both_consume_the_cart(self):
         cart = self.add(quantity=2)[0]
         review = self.review()
-        body = {"tenantId": str(self.shop), "cartVersion": cart["cartVersion"], "paymentMethod": "cod",
+        body = {"tenantId": str(self.shop), "cartVersion": cart["cartVersion"], "checkoutQuote": cart["checkoutQuote"], "paymentMethod": "cod",
                 "fulfillment": {"type": "none"}}
         with ThreadPoolExecutor(max_workers=2) as workers:
             standard = workers.submit(self.http.post, self.url + "/customer/transactions",
@@ -213,7 +213,7 @@ class AtomicCheckoutTests(unittest.TestCase):
     def test_normal_checkout_token_replays_old_order_after_new_cart_and_blocks_other_checkout(self):
         cart = self.add(quantity=2)[0]
         review = self.review()
-        body = {"tenantId": str(self.shop), "cartVersion": cart["cartVersion"], "paymentMethod": "cod",
+        body = {"tenantId": str(self.shop), "cartVersion": cart["cartVersion"], "checkoutQuote": cart["checkoutQuote"], "paymentMethod": "cod",
                 "fulfillment": {"type": "none"}}
         result = self.request("POST", "/customer/transactions", body=body)
         self.add(self.second_url)
@@ -222,6 +222,22 @@ class AtomicCheckoutTests(unittest.TestCase):
         self.confirm(review, expected=409)
         self.check_stock(4, 1, 1)
         self.assertEqual(self.db.carts.find_one({**self.cart_scope, "status": "active"})["items"][0]["quantity"], 1)
+
+    def test_conventional_checkout_requires_a_fresh_quote_after_repricing(self):
+        cart = self.add(quantity=2)[0]
+        item = self.db.items.find_one({"_id": self.widget})
+        self.addCleanup(self.db.items.update_one, {"_id": self.widget}, {"$set": {"price": item["price"]}})
+        self.db.items.update_one({"_id": self.widget}, {"$inc": {"price": 50}})
+        body = {"tenantId": str(self.shop), "cartVersion": cart["cartVersion"], "checkoutQuote": cart["checkoutQuote"],
+                "paymentMethod": "cod", "fulfillment": {"type": "none"}}
+        self.request("POST", "/customer/transactions", body=body, expected=409)
+        self.check_stock(2, 0, 0)
+        refreshed = self.request("GET", "/customer/cart")[0]
+        self.assertEqual(refreshed["cartVersion"], cart["cartVersion"])
+        self.assertNotEqual(refreshed["checkoutQuote"], cart["checkoutQuote"])
+        result = self.request("POST", "/customer/transactions", body={**body, "checkoutQuote": refreshed["checkoutQuote"]})
+        self.assertEqual(result["pricing"]["total"], refreshed["checkoutSubtotal"])
+        self.check_stock(4, 1, 1)
 
     def test_review_rejects_cart_changed_and_back_to_same_contents(self):
         cart = self.add()[0]
@@ -271,7 +287,7 @@ class AtomicCheckoutTests(unittest.TestCase):
         cart = self.add(quantity=2)[0]
         if standard:
             route = "/customer/transactions"
-            body = {"tenantId": str(self.shop), "cartVersion": cart["cartVersion"], "paymentMethod": "cod",
+            body = {"tenantId": str(self.shop), "cartVersion": cart["cartVersion"], "checkoutQuote": cart["checkoutQuote"], "paymentMethod": "cod",
                     "fulfillment": {"type": "none"}}
         else:
             route = self.chat + "/checkout/confirm"

@@ -22,7 +22,6 @@ export function PublicBusinessChatPage() {
   const [isConfirming, setIsConfirming] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [draftQuantities, setDraftQuantities] = useState({});
   const [checkout, setCheckout] = useState({ customerName: "", customerPhone: "", customerEmail: "", fulfillmentType: "", paymentMethod: "", addressLine1: "", city: "", customFields: {} });
 
   useEffect(() => {
@@ -44,7 +43,7 @@ export function PublicBusinessChatPage() {
 
   async function submitMessage(event) {
     event.preventDefault();
-    if (!messageText.trim()) return;
+    if (!messageText.trim() || isSending || pendingSubmit.current) return;
     setIsSending(true);
     setError("");
     setNotice("");
@@ -55,7 +54,6 @@ export function PublicBusinessChatPage() {
       });
       if (data.conversation?.id) localStorage.setItem(storageKey, data.conversation.id);
       setChatState(data);
-      setDraftQuantities({});
       setMessageText("");
     } catch (requestError) {
       setError(getApiErrorMessage(requestError, "Something went wrong while asking the assistant. Please try again."));
@@ -65,7 +63,8 @@ export function PublicBusinessChatPage() {
   }
 
   async function confirmPublicDraft() {
-    if (pendingSubmit.current || pendingPayment || !chatState.draftOrder?.items?.length || chatState.draftOrder.canConfirm === false) return;
+    if (pendingSubmit.current || pendingPayment || isSending || !chatState.draftOrder?.reviewId
+        || !chatState.draftOrder.items?.length || chatState.draftOrder.canConfirm === false) return;
     const fulfillmentType = resolveSelectedFulfillmentType(checkout.fulfillmentType, chatState.tenant, chatState.draftOrder);
     const compatibleMethods = eligibleChatPaymentMethods(chatState.tenant?.paymentOptions || {}, chatState.draftOrder.items || []);
     const selectedPaymentMethod = compatibleMethods.some((m) => m.code === checkout.paymentMethod)
@@ -119,12 +118,12 @@ export function PublicBusinessChatPage() {
         customerPhone: checkout.customerPhone.trim(),
         customerEmail: emailTrimmed,
         conversationId: chatState.conversation?.id || localStorage.getItem(storageKey),
+        reviewId: chatState.draftOrder.reviewId,
         transactionType: chatState.draftOrder.transactionType || "auto",
         paymentMethod: selectedPaymentMethod,
         items: chatState.draftOrder.items.map((item) => ({
           itemId: item.itemId,
-          // Clamped like the customer pages; the API caps a line at 99 and rejects 0.
-          quantity: Math.max(1, Math.min(99, Math.floor(Number(draftQuantities[item.itemId] || item.quantity) || 1))),
+          quantity: item.quantity,
           selectedVariantIndex: item.selectedVariantIndex ?? null,
           selectedVariantName: item.selectedVariantName || "",
           selectedOptions: item.selectedOptions || {},
@@ -174,7 +173,7 @@ export function PublicBusinessChatPage() {
   }
 
   const business = chatState.tenant;
-  const draftOrder = chatState.draftOrder || {};
+  const draftOrder = chatState.draftOrder?.reviewId ? chatState.draftOrder : {};
 
   if (error && !business) {
     return <PublicUnavailableState title="Public AI chat unavailable" error={error} />;
@@ -191,12 +190,11 @@ export function PublicBusinessChatPage() {
       <div className="mx-auto max-w-7xl px-5 py-10">
         {pendingPayment && <GuestChatPaymentPanel key={pendingPayment.id} slug={tenantSlug} payment={pendingPayment} onResolved={message => { setPendingPayment(null); setNotice(message); }} />}
         {/* A visitor with no account still gets a basket, held on the conversation. */}
-        {chatState.basket?.kind ? (
+        {chatState.basket?.kind && !draftOrder.reviewId ? (
           <div className="mb-4 max-w-md">
             <BusinessAiBasketPanel
               basket={chatState.basket}
               compact
-              readiness={chatState.checkoutReadiness || {}}
             />
           </div>
         ) : null}
@@ -205,10 +203,9 @@ export function PublicBusinessChatPage() {
           business={business}
           checkout={checkout}
           draftOrder={draftOrder}
-          draftQuantities={draftQuantities}
           error={error}
           isConfirming={isConfirming || Boolean(pendingPayment)}
-          isSending={isSending}
+          isSending={isSending || isConfirming}
           messageText={messageText}
           messages={chatState.messages || []}
           notice={notice}
@@ -217,7 +214,6 @@ export function PublicBusinessChatPage() {
           publicMode
           resolveUploadUrl={resolveUploadUrl}
           setCheckout={setCheckout}
-          setDraftQuantities={setDraftQuantities}
           setMessageText={setMessageText}
         />
       </div>
